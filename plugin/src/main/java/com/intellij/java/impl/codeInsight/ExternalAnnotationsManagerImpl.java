@@ -26,7 +26,6 @@ import consulo.annotation.access.RequiredWriteAction;
 import consulo.annotation.component.ServiceImpl;
 import consulo.application.Application;
 import consulo.application.Result;
-import consulo.application.util.function.Processor;
 import consulo.codeEditor.Editor;
 import consulo.codeEditor.EditorColors;
 import consulo.codeEditor.LogicalPosition;
@@ -100,18 +99,19 @@ import consulo.xml.language.psi.XmlDocument;
 import consulo.xml.language.psi.XmlElementFactory;
 import consulo.xml.language.psi.XmlFile;
 import consulo.xml.language.psi.XmlTag;
-import org.jspecify.annotations.Nullable;
 import jakarta.inject.Inject;
 import jakarta.inject.Singleton;
+import org.jspecify.annotations.Nullable;
 
 import javax.swing.*;
 import java.awt.*;
 import java.awt.event.ActionEvent;
 import java.io.IOException;
-import java.util.List;
 import java.util.*;
-import java.util.function.Supplier;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Predicate;
+import java.util.function.Supplier;
 
 /**
  * @author anna
@@ -468,7 +468,7 @@ public class ExternalAnnotationsManagerImpl extends ReadableExternalAnnotationsM
   private boolean processExistingExternalAnnotations(
     PsiModifierListOwner listOwner,
     String annotationFQN,
-    Processor<XmlTag> annotationTagProcessor
+    Predicate<XmlTag> annotationTagProcessor
   ) {
     try {
       List<XmlFile> files = findExternalAnnotationsXmlFiles(listOwner);
@@ -517,7 +517,7 @@ public class ExternalAnnotationsManagerImpl extends ReadableExternalAnnotationsM
           PsiDocumentManager.getInstance(myPsiManager.getProject()).commitAllDocuments();
           try {
             for (XmlTag annotationTag : tagsToProcess) {
-              annotationTagProcessor.process(annotationTag);
+              annotationTagProcessor.test(annotationTag);
             }
             commitChanges(file);
           } catch (IncorrectOperationException e) {
@@ -539,13 +539,14 @@ public class ExternalAnnotationsManagerImpl extends ReadableExternalAnnotationsM
     return chooseAnnotationsPlace(element, () -> confirmNewExternalAnnotationRoot(element));
   }
 
-  @RequiredReadAction
+  @RequiredUIAccess
   private static AnnotationPlace confirmNewExternalAnnotationRoot(PsiElement element) {
     PsiFile containingFile = element.getContainingFile();
     Project project = containingFile.getProject();
     Application application = project.getApplication();
     MyExternalPromptDialog dialog = application.isUnitTestMode() || application.isHeadlessEnvironment()
-      ? null : new MyExternalPromptDialog(project);
+      ? null
+      : new MyExternalPromptDialog(project);
     if (dialog != null && dialog.isToBeShown()) {
       PsiElement highlightElement = element instanceof PsiNameIdentifierOwner nameIdentifierOwner
         ? nameIdentifierOwner.getNameIdentifier()
@@ -685,7 +686,7 @@ public class ExternalAnnotationsManagerImpl extends ReadableExternalAnnotationsM
             }
             anchor = item;
           }
-          String text = "<item name=\'" + StringUtil.escapeXml(externalName) + "\'>\n";
+          String text = "<item name=\'" + XmlStringUtil.escapeAttr(externalName, '\'') + "\'>\n";
           text += createAnnotationTag(annotationFQName, values);
           text += "</item>";
           rootTag.addAfter(XmlElementFactory.getInstance(myPsiManager.getProject()).createTagFromText(text), anchor);
@@ -706,6 +707,7 @@ public class ExternalAnnotationsManagerImpl extends ReadableExternalAnnotationsM
     }
   }
 
+  @RequiredWriteAction
   private static void sortItems(XmlFile xmlFile) {
     XmlDocument document = xmlFile.getDocument();
     if (document == null) {
@@ -726,13 +728,15 @@ public class ExternalAnnotationsManagerImpl extends ReadableExternalAnnotationsM
     }
 
     List<XmlTag> sorted = new ArrayList<>(itemTags);
-    Collections.sort(sorted, (item1, item2) ->
-    {
-      String externalName1 = item1.getAttributeValue("name");
-      String externalName2 = item2.getAttributeValue("name");
-      assert externalName1 != null && externalName2 != null; // null names were not added
-      return externalName1.compareTo(externalName2);
-    });
+    Collections.sort(
+      sorted,
+      (item1, item2) -> {
+        String externalName1 = item1.getAttributeValue("name");
+        String externalName2 = item2.getAttributeValue("name");
+        assert externalName1 != null && externalName2 != null; // null names were not added
+        return externalName1.compareTo(externalName2);
+      }
+    );
     if (!sorted.equals(itemTags)) {
       for (XmlTag item : sorted) {
         rootTag.addAfter(item, null);
@@ -741,6 +745,7 @@ public class ExternalAnnotationsManagerImpl extends ReadableExternalAnnotationsM
     }
   }
 
+  @RequiredWriteAction
   private void commitChanges(XmlFile xmlFile) {
     sortItems(xmlFile);
     PsiDocumentManager documentManager = PsiDocumentManager.getInstance(myPsiManager.getProject());
@@ -767,7 +772,7 @@ public class ExternalAnnotationsManagerImpl extends ReadableExternalAnnotationsM
   }
 
   @Nullable
-  @RequiredReadAction
+  @RequiredWriteAction
   private XmlFile createAnnotationsXml(VirtualFile root, String packageName) {
     String[] dirs = packageName.split("[\\.]");
     for (String dir : dirs) {

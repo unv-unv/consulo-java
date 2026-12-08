@@ -13,7 +13,6 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-
 package com.intellij.java.debugger.impl.ui.breakpoints;
 
 import com.intellij.java.debugger.DebuggerBundle;
@@ -26,11 +25,13 @@ import com.intellij.java.debugger.impl.breakpoints.properties.JavaFieldBreakpoin
 import com.intellij.java.debugger.impl.engine.DebugProcessImpl;
 import com.intellij.java.debugger.impl.engine.SuspendContextImpl;
 import com.intellij.java.debugger.impl.engine.requests.RequestManagerImpl;
+import com.intellij.java.debugger.localize.JavaDebuggerLocalize;
 import com.intellij.java.language.psi.PsiClass;
 import com.intellij.java.language.psi.PsiField;
 import com.intellij.java.language.psi.PsiModifier;
+import consulo.annotation.access.RequiredReadAction;
 import consulo.application.ApplicationManager;
-import consulo.application.util.function.Processor;
+import consulo.application.ReadAction;
 import consulo.document.Document;
 import consulo.execution.debug.XDebuggerUtil;
 import consulo.execution.debug.breakpoint.XBreakpoint;
@@ -56,9 +57,7 @@ import org.jdom.Element;
 
 import java.util.function.Supplier;
 
-
-/*
- * Class FieldBreakpoint
+/**
  * @author Jeka
  */
 public class FieldBreakpoint extends BreakpointWithHighlighter<JavaFieldBreakpointProperties> {
@@ -86,7 +85,7 @@ public class FieldBreakpoint extends BreakpointWithHighlighter<JavaFieldBreakpoi
 
     @Override
     protected Image getDisabledIcon(boolean isMuted) {
-        final Breakpoint master = DebuggerManagerEx.getInstanceEx(myProject).getBreakpointManager().findMasterBreakpoint(this);
+        Breakpoint master = DebuggerManagerEx.getInstanceEx(myProject).getBreakpointManager().findMasterBreakpoint(this);
         if (isMuted) {
             return master == null ? ExecutionDebugIconGroup.breakpointBreakpointfieldmuteddisabled() : ExecutionDebugIconGroup.breakpointBreakpointfieldmuteddependent();
         }
@@ -121,9 +120,9 @@ public class FieldBreakpoint extends BreakpointWithHighlighter<JavaFieldBreakpoi
     }
 
     public PsiField getPsiField() {
-        final SourcePosition sourcePosition = getSourcePosition();
-        final PsiField field = ApplicationManager.getApplication().runReadAction((Supplier<PsiField>) () -> {
-            final PsiClass psiClass = getPsiClassAt(sourcePosition);
+        SourcePosition sourcePosition = getSourcePosition();
+        PsiField field = ReadAction.compute(() -> {
+            PsiClass psiClass = getPsiClassAt(sourcePosition);
             return psiClass != null ? psiClass.findFieldByName(getFieldName(), true) : null;
         });
         if (field != null) {
@@ -142,7 +141,7 @@ public class FieldBreakpoint extends BreakpointWithHighlighter<JavaFieldBreakpoi
             if (psiClass != null) {
                 getProperties().myClassName = psiClass.getQualifiedName();
             }
-            myIsStatic = field.hasModifierProperty(PsiModifier.STATIC);
+            myIsStatic = field.isStatic();
         }
         if (myIsStatic) {
             setInstanceFiltersEnabled(false);
@@ -181,8 +180,10 @@ public class FieldBreakpoint extends BreakpointWithHighlighter<JavaFieldBreakpoi
         try {
             Field field = refType.fieldByName(getFieldName());
             if (field == null) {
-                debugProcess.getRequestsManager().setInvalid(this, DebuggerBundle.message("error.invalid.breakpoint.missing.field.in.class",
-                    getFieldName(), refType.name()));
+                debugProcess.getRequestsManager().setInvalid(
+                    this,
+                    JavaDebuggerLocalize.errorInvalidBreakpointMissingFieldInClass(getFieldName(), refType.name()).get()
+                );
                 return;
             }
             RequestManagerImpl manager = debugProcess.getRequestsManager();
@@ -201,18 +202,15 @@ public class FieldBreakpoint extends BreakpointWithHighlighter<JavaFieldBreakpoi
                 }
             }
         }
-        catch (ObjectCollectedException ex) {
-            LOG.debug(ex);
-        }
         catch (Exception ex) {
             LOG.debug(ex);
         }
     }
 
     @Override
-    public String getEventMessage(final LocatableEvent event) {
-        final Location location = event.location();
-        final String locationQName = location.declaringType().name() + "." + location.method().name();
+    public String getEventMessage(LocatableEvent event) {
+        Location location = event.location();
+        String locationQName = location.declaringType().name() + "." + location.method().name();
         String locationFileName;
         try {
             locationFileName = location.sourceName();
@@ -220,12 +218,11 @@ public class FieldBreakpoint extends BreakpointWithHighlighter<JavaFieldBreakpoi
         catch (AbsentInformationException e) {
             locationFileName = getFileName();
         }
-        final int locationLine = location.lineNumber();
+        int locationLine = location.lineNumber();
 
-        if (event instanceof ModificationWatchpointEvent) {
-            final ModificationWatchpointEvent modificationEvent = (ModificationWatchpointEvent) event;
-            final ObjectReference object = modificationEvent.object();
-            final Field field = modificationEvent.field();
+        if (event instanceof ModificationWatchpointEvent modificationEvent) {
+            ObjectReference object = modificationEvent.object();
+            Field field = modificationEvent.field();
             if (object != null) {
                 return DebuggerBundle.message("status.field.watchpoint.reached.modification", field.declaringType().name(), field.name(),
                     modificationEvent.valueCurrent(), modificationEvent.valueToBe(), locationQName, locationFileName, locationLine,
@@ -236,8 +233,8 @@ public class FieldBreakpoint extends BreakpointWithHighlighter<JavaFieldBreakpoi
         }
         if (event instanceof AccessWatchpointEvent) {
             AccessWatchpointEvent accessEvent = (AccessWatchpointEvent) event;
-            final ObjectReference object = accessEvent.object();
-            final Field field = accessEvent.field();
+            ObjectReference object = accessEvent.object();
+            Field field = accessEvent.field();
             if (object != null) {
                 return DebuggerBundle.message("status.field.watchpoint.reached.access", field.declaringType().name(), field.name(), locationQName,
                     locationFileName, locationLine, object.uniqueID());
@@ -251,9 +248,9 @@ public class FieldBreakpoint extends BreakpointWithHighlighter<JavaFieldBreakpoi
     @Override
     public String getDisplayName() {
         if (!isValid()) {
-            return DebuggerBundle.message("status.breakpoint.invalid");
+            return JavaDebuggerLocalize.statusBreakpointInvalid().get();
         }
-        final String className = getClassName();
+        String className = getClassName();
         return className != null && !className.isEmpty() ? className + "." + getFieldName() : getFieldName();
     }
 
@@ -273,6 +270,7 @@ public class FieldBreakpoint extends BreakpointWithHighlighter<JavaFieldBreakpoi
     }
 
     @Override
+    @RequiredReadAction
     public boolean isAt(Document document, int offset) {
         PsiField field = findField(myProject, document, offset);
         return field == getPsiField();
@@ -312,6 +310,7 @@ public class FieldBreakpoint extends BreakpointWithHighlighter<JavaFieldBreakpoi
     //  return (FieldBreakpoint)fieldBreakpoint.init();
     //}
 
+    @RequiredReadAction
     public static PsiField findField(Project project, Document document, int offset) {
         PsiFile file = PsiDocumentManager.getInstance(project).getPsiFile(document);
         if (file == null) {
@@ -325,17 +324,14 @@ public class FieldBreakpoint extends BreakpointWithHighlighter<JavaFieldBreakpoi
         PsiField field = PsiTreeUtil.getParentOfType(element, PsiField.class, false);
         int line = document.getLineNumber(offset);
         if (field == null) {
-            final PsiField[] fld = {null};
-            XDebuggerUtil.getInstance().iterateLine(project, document, line, new Processor<PsiElement>() {
-                @Override
-                public boolean process(PsiElement element) {
-                    PsiField field = PsiTreeUtil.getParentOfType(element, PsiField.class, false);
-                    if (field != null) {
-                        fld[0] = field;
-                        return false;
-                    }
-                    return true;
+            PsiField[] fld = {null};
+            XDebuggerUtil.getInstance().iterateLine(project, document, line, thisElement -> {
+                PsiField field1 = PsiTreeUtil.getParentOfType(thisElement, PsiField.class, false);
+                if (field1 != null) {
+                    fld[0] = field1;
+                    return false;
                 }
+                return true;
             });
             field = fld[0];
         }
@@ -354,12 +350,12 @@ public class FieldBreakpoint extends BreakpointWithHighlighter<JavaFieldBreakpoi
         try {
             getProperties().WATCH_MODIFICATION = Boolean.valueOf(JDOMExternalizerUtil.readField(breakpointNode, "WATCH_MODIFICATION"));
         }
-        catch (Exception e) {
+        catch (Exception ignored) {
         }
         try {
             getProperties().WATCH_ACCESS = Boolean.valueOf(JDOMExternalizerUtil.readField(breakpointNode, "WATCH_ACCESS"));
         }
-        catch (Exception e) {
+        catch (Exception ignored) {
         }
     }
     //

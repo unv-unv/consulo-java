@@ -35,7 +35,6 @@ import consulo.application.progress.ProgressManager;
 import consulo.application.util.CachedValue;
 import consulo.application.util.CachedValueProvider;
 import consulo.application.util.CachedValuesManager;
-import consulo.application.util.function.Processor;
 import consulo.dataContext.DataContext;
 import consulo.java.jam.util.JamCommonService;
 import consulo.language.editor.util.PsiUtilBase;
@@ -43,7 +42,6 @@ import consulo.language.pom.PomTarget;
 import consulo.language.pom.PomTargetPsiElement;
 import consulo.language.psi.*;
 import consulo.language.psi.scope.GlobalSearchScope;
-import consulo.language.util.ModuleUtilCore;
 import consulo.module.Module;
 import consulo.module.ModuleManager;
 import consulo.module.content.ModuleRootManager;
@@ -73,6 +71,7 @@ import org.jspecify.annotations.Nullable;
 import java.lang.annotation.ElementType;
 import java.lang.annotation.Target;
 import java.util.*;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 /**
@@ -82,23 +81,24 @@ public class JamCommonUtil {
   public static final String VALUE_PARAMETER = "value";
 
   private static final HashingStrategy<PsiClass> HASHING_STRATEGY = new HashingStrategy<>() {
-    public int hashCode(final PsiClass object) {
-      final String qualifiedName = object.getQualifiedName();
+    @Override
+    public int hashCode(PsiClass object) {
+      String qualifiedName = object.getQualifiedName();
       return qualifiedName == null ? 0 : qualifiedName.hashCode();
     }
 
-    public boolean equals(final PsiClass o1, final PsiClass o2) {
-      return Comparing.equal(o1.getQualifiedName(), o2.getQualifiedName());
+    @Override
+    public boolean equals(PsiClass o1, PsiClass o2) {
+      return Objects.equals(o1.getQualifiedName(), o2.getQualifiedName());
     }
   };
 
-  @Nullable
-  public static Object computeMemberValue(@Nullable final PsiElement value) {
+  public static @Nullable Object computeMemberValue(@Nullable PsiElement value) {
     if (value == null) {
       return null;
     }
     if (value instanceof XmlAttributeValue xmlAttributeValue) {
-      final GenericAttributeValue genericValue =
+      GenericAttributeValue genericValue =
         DomManager.getDomManager(value.getProject()).getDomElement((XmlAttribute) value.getParent());
       return genericValue != null ? genericValue.getValue() : xmlAttributeValue.getValue();
     }
@@ -112,7 +112,7 @@ public class JamCommonUtil {
     return null;
   }
 
-  public static boolean isSuperClass(@Nullable final PsiClass firstClass, final String superClassQName) {
+  public static boolean isSuperClass(@Nullable PsiClass firstClass, String superClassQName) {
     return !processSuperClassList(
       firstClass,
       new SmartList<>(),
@@ -120,20 +120,16 @@ public class JamCommonUtil {
     );
   }
 
-  public static List<PsiClass> getSuperClassList(@Nullable final PsiClass firstClass) {
-    final SmartList<PsiClass> list = new SmartList<>();
+  public static List<PsiClass> getSuperClassList(@Nullable PsiClass firstClass) {
+    SmartList<PsiClass> list = new SmartList<>();
     processSuperClassList(firstClass, list, psiClass -> true);
     return list;
   }
 
-  public static boolean processSuperClassList(
-    @Nullable final PsiClass firstClass,
-    final Collection<PsiClass> supers,
-    final Processor<PsiClass> processor
-  ) {
+  public static boolean processSuperClassList(@Nullable PsiClass firstClass, Collection<PsiClass> supers, Predicate<PsiClass> processor) {
     for (PsiClass curClass = firstClass; curClass != null && !CommonClassNames.JAVA_LANG_OBJECT.equals(curClass.getQualifiedName()) && !supers.contains(curClass); curClass = curClass.getSuperClass()) {
       ProgressManager.checkCanceled();
-      if (!processor.process(curClass)) {
+      if (!processor.test(curClass)) {
         return false;
       }
       supers.add(curClass);
@@ -142,16 +138,16 @@ public class JamCommonUtil {
   }
 
   @Nullable
-  public static <T> T getRootElement(final PsiFile file, final Class<T> domClass, final Module module) {
-    if (!(file instanceof XmlFile)) {
+  public static <T> T getRootElement(PsiFile file, Class<T> domClass, Module module) {
+    if (!(file instanceof XmlFile xmlFile)) {
       return null;
     }
-    final DomManager domManager = DomManager.getDomManager(file.getProject());
-    final DomFileElement<DomElement> element = domManager.getFileElement((XmlFile) file, DomElement.class);
+    DomManager domManager = DomManager.getDomManager(file.getProject());
+    DomFileElement<DomElement> element = domManager.getFileElement(xmlFile, DomElement.class);
     if (element == null) {
       return null;
     }
-    final DomElement root = element.getRootElement();
+    DomElement root = element.getRootElement();
     if (!ReflectionUtil.isAssignable(domClass, root.getClass())) {
       return null;
     }
@@ -161,7 +157,7 @@ public class JamCommonUtil {
 
 
   @Nullable
-  public static String getDisplayName(final Object element) {
+  public static String getDisplayName(Object element) {
     if (element instanceof CommonModelElement modelElement) {
       String name = getElementName(modelElement);
       if (name == null) {
@@ -173,26 +169,25 @@ public class JamCommonUtil {
   }
 
   @Nullable
-  public static String getElementName(final CommonModelElement element) {
+  public static String getElementName(CommonModelElement element) {
     return ElementPresentationManager.getElementName(element);
   }
 
-  public static String getClassName(final CommonModelElement element) {
+  public static String getClassName(CommonModelElement element) {
     return ElementPresentationManager.getTypeNameForObject(element);
   }
 
-  @Nullable
   @RequiredReadAction
-  public static Module findModuleForPsiElement(final PsiElement element) {
+  public static @Nullable Module findModuleForPsiElement(PsiElement element) {
     PsiFile psiFile = element.getContainingFile();
     if (psiFile == null) {
-      final VirtualFile virtualFile = PsiUtilBase.getVirtualFile(element);
+      VirtualFile virtualFile = PsiUtilBase.getVirtualFile(element);
       return virtualFile == null ? null : ProjectRootManager.getInstance(element.getProject()).getFileIndex().getModuleForFile(virtualFile);
     }
 
     psiFile = psiFile.getOriginalFile();
     if (psiFile instanceof XmlFile xmlFile) {
-      final DomFileElement<CommonDomModelElement> domFileElement =
+      DomFileElement<CommonDomModelElement> domFileElement =
         DomManager.getDomManager(element.getProject()).getFileElement(xmlFile, CommonDomModelElement.class);
       if (domFileElement != null) {
         Module module = domFileElement.getRootElement().getModule();
@@ -202,11 +197,11 @@ public class JamCommonUtil {
       }
     }
 
-    return ModuleUtilCore.findModuleForPsiElement(psiFile);
+    return psiFile.getModule();
   }
 
-  public static PsiElement[] getTargetPsiElements(final CommonModelElement element) {
-    final ArrayList<PsiElement> list = new ArrayList<>();
+  public static PsiElement[] getTargetPsiElements(CommonModelElement element) {
+    List<PsiElement> list = new ArrayList<>();
     // todo add new JAM or drop this functionality
     for (CommonModelElement modelElement : ModelMergerUtil.getFilteredImplementations(element)) {
       if (modelElement instanceof DomElement domModelElement) {
@@ -219,9 +214,10 @@ public class JamCommonUtil {
         ContainerUtil.addIfNotNull(list, modelElement.getIdentifyingPsiElement());
       }
     }
-    final PsiElement[] result = list.isEmpty() ? PsiElement.EMPTY_ARRAY : PsiUtilCore.toPsiElementArray(list);
+    PsiElement[] result = list.isEmpty() ? PsiElement.EMPTY_ARRAY : PsiUtilCore.toPsiElementArray(list);
     Arrays.sort(result, new Comparator<>() {
-      public int compare(final PsiElement o1, final PsiElement o2) {
+      @Override
+      public int compare(PsiElement o1, PsiElement o2) {
         return getWeight(o1) - getWeight(o2);
       }
 
@@ -241,19 +237,19 @@ public class JamCommonUtil {
     return result;
   }
 
-  public static boolean isInLibrary(final CommonModelElement modelElement) {
+  public static boolean isInLibrary(CommonModelElement modelElement) {
     if (modelElement == null) {
       return false;
     }
-    final PsiElement psiElement = modelElement.getIdentifyingPsiElement();
+    PsiElement psiElement = modelElement.getIdentifyingPsiElement();
     if (psiElement == null) {
       return false;
     }
-    final PsiFile psiFile = psiElement.getContainingFile();
+    PsiFile psiFile = psiElement.getContainingFile();
     if (psiFile == null) {
       return false;
     }
-    final VirtualFile virtualFile = psiFile.getVirtualFile();
+    VirtualFile virtualFile = psiFile.getVirtualFile();
     if (virtualFile == null) {
       return false;
     }
@@ -261,54 +257,54 @@ public class JamCommonUtil {
   }
 
   @RequiredReadAction
-  public static boolean isKindOfJavaFile(final PsiElement element) {
+  public static boolean isKindOfJavaFile(PsiElement element) {
     return element instanceof PsiJavaFile && element.getLanguage().isKindOf(JavaLanguage.INSTANCE);
   }
 
   @RequiredReadAction
-  public static boolean isPlainJavaFile(final PsiElement element) {
+  public static boolean isPlainJavaFile(PsiElement element) {
     return JamCommonService.getInstance().isPlainJavaFile(element);
   }
 
   @RequiredReadAction
-  public static boolean isPlainXmlFile(final PsiElement element) {
+  public static boolean isPlainXmlFile(PsiElement element) {
     return JamCommonService.getInstance().isPlainXmlFile(element);
   }
 
   private static final Key<CachedValue<Module[]>> MODULE_DEPENDENCIES = Key.create("MODULE_DEPENDENCIES");
   private static final Key<CachedValue<Module[]>> MODULE_DEPENDENTS = Key.create("MODULE_DEPENDENTS");
 
-  public static Module[] getAllModuleDependencies(final Module module) {
+  public static Module[] getAllModuleDependencies(Module module) {
     CachedValue<Module[]> value = module.getUserData(MODULE_DEPENDENCIES);
     if (value == null) {
       module.putUserData(MODULE_DEPENDENCIES, value = CachedValuesManager.getManager(module.getProject()).createCachedValue(() -> {
-        final Set<Module> result = addModuleDependencies(module, new HashSet<>(), false);
+        Set<Module> result = addModuleDependencies(module, new HashSet<>(), false);
         return new CachedValueProvider.Result<>(result.toArray(new Module[result.size()]), ProjectRootManager.getInstance(module.getProject()));
       }, false));
     }
     return value.getValue();
   }
 
-  public static Module[] getAllDependentModules(final Module module) {
+  public static Module[] getAllDependentModules(Module module) {
     CachedValue<Module[]> value = module.getUserData(MODULE_DEPENDENTS);
     if (value == null) {
       module.putUserData(MODULE_DEPENDENTS, value = CachedValuesManager.getManager(module.getProject()).createCachedValue(() -> {
-        final Module[] modules = ModuleManager.getInstance(module.getProject()).getModules();
-        final Set<Module> result = addModuleDependents(module, new HashSet<>(), modules);
+        Module[] modules = ModuleManager.getInstance(module.getProject()).getModules();
+        Set<Module> result = addModuleDependents(module, new HashSet<>(), modules);
         return new CachedValueProvider.Result<>(result.toArray(new Module[result.size()]), ProjectRootManager.getInstance(module.getProject()));
       }, false));
     }
     return value.getValue();
   }
 
-  public static Set<Module> addModuleDependencies(final Module module, final Set<Module> result, final boolean exported) {
+  public static Set<Module> addModuleDependencies(Module module, Set<Module> result, boolean exported) {
     if (module.isDisposed()) {
       return Collections.emptySet();
     }
-    final OrderEntry[] orderEntries = ModuleRootManager.getInstance(module).getOrderEntries();
+    OrderEntry[] orderEntries = ModuleRootManager.getInstance(module).getOrderEntries();
     for (OrderEntry orderEntry : orderEntries) {
       if (orderEntry.isValid() && orderEntry instanceof ModuleOrderEntry moduleOrderEntry && (!exported || moduleOrderEntry.isExported())) {
-        final Module exportedModule = moduleOrderEntry.getModule();
+        Module exportedModule = moduleOrderEntry.getModule();
         if (result.add(exportedModule)) {
           addModuleDependencies(exportedModule, result, true);
         }
@@ -317,15 +313,15 @@ public class JamCommonUtil {
     return result;
   }
 
-  public static Set<Module> addModuleDependents(final Module module, final Set<Module> result, final Module[] modules) {
+  public static Set<Module> addModuleDependents(Module module, Set<Module> result, Module[] modules) {
     if (!result.add(module)) {
       return result;
     }
     for (Module allModule : modules) {
-      final OrderEntry[] orderEntries = ModuleRootManager.getInstance(allModule).getOrderEntries();
+      OrderEntry[] orderEntries = ModuleRootManager.getInstance(allModule).getOrderEntries();
       for (OrderEntry orderEntry : orderEntries) {
         if (orderEntry.isValid() && orderEntry instanceof ModuleOrderEntry moduleOrderEntry) {
-          final Module exportedModule = moduleOrderEntry.getModule();
+          Module exportedModule = moduleOrderEntry.getModule();
           if (exportedModule == module && result.add(allModule)) {
             if (moduleOrderEntry.isExported()) {
               addModuleDependents(allModule, result, modules);
@@ -337,15 +333,15 @@ public class JamCommonUtil {
     return result;
   }
 
-  public static Collection<PsiClass> getAnnotationTypesWithChildren(final String annotationName, final Module module) {
-    final GlobalSearchScope scope = GlobalSearchScope.moduleWithDependenciesAndLibrariesScope(module, false);
-    final PsiClass psiClass = JavaPsiFacade.getInstance(module.getProject()).findClass(annotationName, scope);
+  public static Collection<PsiClass> getAnnotationTypesWithChildren(String annotationName, Module module) {
+    GlobalSearchScope scope = GlobalSearchScope.moduleWithDependenciesAndLibrariesScope(module, false);
+    PsiClass psiClass = JavaPsiFacade.getInstance(module.getProject()).findClass(annotationName, scope);
 
     if (psiClass == null || !psiClass.isAnnotationType()) {
       return Collections.emptyList();
     }
 
-    final Set<PsiClass> classes = Sets.newHashSet(HASHING_STRATEGY);
+    Set<PsiClass> classes = Sets.newHashSet(HASHING_STRATEGY);
 
     collectClassWithChildren(psiClass, classes, scope);
 
@@ -353,15 +349,15 @@ public class JamCommonUtil {
   }
 
   public static Collection<PsiClass> getAnnotationTypesWithChildren(
-    final Module module,
-    final Key<CachedValue<Collection<PsiClass>>> key,
-    final String annotationName
+    Module module,
+    Key<CachedValue<Collection<PsiClass>>> key,
+    String annotationName
   ) {
     CachedValue<Collection<PsiClass>> cachedValue = module.getUserData(key);
     if (cachedValue == null) {
       cachedValue = CachedValuesManager.getManager(module.getProject()).createCachedValue(
         () -> {
-          final Collection<PsiClass> classes = getAnnotationTypesWithChildren(annotationName, module);
+          Collection<PsiClass> classes = getAnnotationTypesWithChildren(annotationName, module);
           return new CachedValueProvider.Result<>(classes, PsiModificationTracker.MODIFICATION_COUNT);
         },
         false
@@ -369,12 +365,12 @@ public class JamCommonUtil {
 
       module.putUserData(key, cachedValue);
     }
-    final Collection<PsiClass> classes = cachedValue.getValue();
+    Collection<PsiClass> classes = cachedValue.getValue();
 
     return classes == null ? Collections.<PsiClass>emptyList() : classes;
   }
 
-  private static void collectClassWithChildren(final PsiClass psiClass, final Set<PsiClass> classes, final GlobalSearchScope scope) {
+  private static void collectClassWithChildren(PsiClass psiClass, Set<PsiClass> classes, GlobalSearchScope scope) {
     classes.add(psiClass);
 
     for (PsiClass aClass : getChildren(psiClass, scope)) {
@@ -385,17 +381,17 @@ public class JamCommonUtil {
   }
 
   public static Collection<PsiClass> getAnnotatedTypes(
-    final Module module,
-    final Key<CachedValue<Collection<PsiClass>>> key,
-    final String annotationName
+    Module module,
+    Key<CachedValue<Collection<PsiClass>>> key,
+    String annotationName
   ) {
     CachedValue<Collection<PsiClass>> cachedValue = module.getUserData(key);
     if (cachedValue == null) {
       cachedValue = CachedValuesManager.getManager(module.getProject()).createCachedValue(() -> {
-        final GlobalSearchScope scope = GlobalSearchScope.moduleWithDependenciesAndLibrariesScope(module, false);
-        final PsiClass psiClass = JavaPsiFacade.getInstance(module.getProject()).findClass(annotationName, scope);
+        GlobalSearchScope scope = GlobalSearchScope.moduleWithDependenciesAndLibrariesScope(module, false);
+        PsiClass psiClass = JavaPsiFacade.getInstance(module.getProject()).findClass(annotationName, scope);
 
-        final Collection<PsiClass> classes;
+        Collection<PsiClass> classes;
         if (psiClass == null || !psiClass.isAnnotationType()) {
           classes = Collections.emptyList();
         } else {
@@ -406,22 +402,23 @@ public class JamCommonUtil {
 
       module.putUserData(key, cachedValue);
     }
-    final Collection<PsiClass> classes = cachedValue.getValue();
+    Collection<PsiClass> classes = cachedValue.getValue();
 
     return classes == null ? Collections.<PsiClass>emptyList() : classes;
   }
 
-  public static Set<PsiClass> getChildren(final PsiClass psiClass, final GlobalSearchScope scope) {
+  @RequiredReadAction
+  public static Set<PsiClass> getChildren(PsiClass psiClass, GlobalSearchScope scope) {
     if (!isAcceptedFor(psiClass, ElementType.ANNOTATION_TYPE, ElementType.TYPE)) {
       return Collections.emptySet();
     }
 
-    final String name = psiClass.getQualifiedName();
+    String name = psiClass.getQualifiedName();
     if (name == null) {
       return Collections.emptySet();
     }
 
-    final Set<PsiClass> result = Sets.newHashSet(HASHING_STRATEGY);
+    Set<PsiClass> result = Sets.newHashSet(HASHING_STRATEGY);
 
     AnnotatedMembersSearch.search(psiClass, scope).forEach(psiMember -> {
       if (psiMember instanceof PsiClass aClass && aClass.isAnnotationType()) {
@@ -433,8 +430,9 @@ public class JamCommonUtil {
     return result;
   }
 
-  public static boolean isAcceptedFor(final PsiClass psiClass, final ElementType... elementTypes) {
-    final PsiModifierList modifierList = psiClass.getModifierList();
+  @RequiredReadAction
+  public static boolean isAcceptedFor(PsiClass psiClass, ElementType... elementTypes) {
+    PsiModifierList modifierList = psiClass.getModifierList();
     PsiAnnotation psiAnnotation = modifierList == null ? null : modifierList.findAnnotation(Target.class.getName());
     if (psiAnnotation == null) {
       return false;
@@ -455,48 +453,49 @@ public class JamCommonUtil {
   }
 
   @Nullable
-  public static XmlTag getXmlTag(final CommonModelElement object) {
-    final DomElement dom = ModelMergerUtil.getImplementation(object, DomElement.class);
+  public static XmlTag getXmlTag(CommonModelElement object) {
+    DomElement dom = ModelMergerUtil.getImplementation(object, DomElement.class);
     return dom != null ? dom.getXmlTag() : null;
   }
 
   public static <M extends PsiModifierListOwner, V extends JamElement> List<V> getElementsIncludingSingle(
-    final M member,
-    final JamAnnotationMeta multiMeta,
-    final JamAnnotationAttributeMeta<V, List<V>> multiAttrMeta
+    M member,
+    JamAnnotationMeta multiMeta,
+    JamAnnotationAttributeMeta<V, List<V>> multiAttrMeta
   ) {
-    final List<V> multiValue = multiMeta.getAttribute(member, multiAttrMeta);
-    final PsiElementRef<PsiAnnotation> singleAnno = multiAttrMeta.getAnnotationMeta().getAnnotationRef(member);
-    return singleAnno.isImaginary() ? multiValue
+    List<V> multiValue = multiMeta.getAttribute(member, multiAttrMeta);
+    PsiElementRef<PsiAnnotation> singleAnno = multiAttrMeta.getAnnotationMeta().getAnnotationRef(member);
+    return singleAnno.isImaginary()
+      ? multiValue
       : ContainerUtil.concat(Collections.singletonList(multiAttrMeta.getInstantiator().instantiate(singleAnno)), multiValue);
   }
 
-  public static boolean isClassAvailable(final Project project, final String qName) {
+  public static boolean isClassAvailable(Project project, String qName) {
     return JavaPsiFacade.getInstance(project).findClass(qName, GlobalSearchScope.allScope(project)) != null;
   }
 
-  public static String getFirstRootAnnotation(final JamMemberMeta<?, ?> meta) {
-    final List<JamAnnotationMeta> annos = meta == null ? null : meta.getAnnotations();
+  public static String getFirstRootAnnotation(JamMemberMeta<?, ?> meta) {
+    List<JamAnnotationMeta> annos = meta == null ? null : meta.getAnnotations();
     return annos == null || annos.isEmpty() ? null : annos.get(0).getAnnoName();
   }
 
   @Nullable
   public static Object getModelObject(PsiElement element) {
-    if (!(element instanceof PomTargetPsiElement)) {
+    if (!(element instanceof PomTargetPsiElement targetPsiElement)) {
       return null;
     }
-    final PomTarget target = ((PomTargetPsiElement) element).getTarget();
+    PomTarget target = targetPsiElement.getTarget();
     return target instanceof CommonModelTarget modelTarget ? modelTarget.getCommonElement()
       : target instanceof JamPomTarget jamPomTarget ? jamPomTarget.getJamElement()
       : target instanceof DomTarget domTarget ? domTarget.getDomElement() : null;
   }
 
   @Nullable
-  public static DeleteProvider createDeleteProvider(final AbstractTreeBuilder builder) {
+  public static DeleteProvider createDeleteProvider(AbstractTreeBuilder builder) {
     final List<DeleteProvider> toRun = new ArrayList<>();
-    final List<JamDeleteProvider> jamProviders = new ArrayList<>();
+    List<JamDeleteProvider> jamProviders = new ArrayList<>();
     for (JamNodeDescriptor descriptor : builder.getSelectedElements(JamNodeDescriptor.class)) {
-      final DeleteProvider provider = descriptor.isValid() ? (DeleteProvider) descriptor.getDataForElement(DeleteProvider.KEY) : null;
+      DeleteProvider provider = descriptor.isValid() ? (DeleteProvider) descriptor.getDataForElement(DeleteProvider.KEY) : null;
       if (provider instanceof JamDeleteProvider jamDeleteProvider) {
         jamProviders.add(jamDeleteProvider);
       } else if (provider != null) {
@@ -535,13 +534,13 @@ public class JamCommonUtil {
   }
 
   public static <T extends JamElement> CachedValue<List<T>> createClassCachedValue(
-    final Project project,
-    final Supplier<GlobalSearchScope> scope,
-    final JamClassMeta<? extends T>... meta
+    Project project,
+    Supplier<GlobalSearchScope> scope,
+    JamClassMeta<? extends T>... meta
   ) {
     return CachedValuesManager.getManager(project).createCachedValue(() -> {
       GlobalSearchScope searchScope = scope.get();
-      final JamService jamService = JamService.getJamService(project);
+      JamService jamService = JamService.getJamService(project);
       List<T> result = new ArrayList<>();
       if (!DumbService.isDumb(project)) {
         for (JamClassMeta<? extends T> classMeta : meta) {
@@ -554,6 +553,7 @@ public class JamCommonUtil {
     }, false);
   }
 
+  @RequiredReadAction
   public static void setAnnotationAttributeValue(PsiAnnotation annotation, String attribute, String value) {
     new JamStringAttributeElement<>(PsiElementRef.real(annotation), attribute, JamConverter.DUMMY_CONVERTER).setStringValue(value);
   }
@@ -563,9 +563,9 @@ public class JamCommonUtil {
     String annotationClass,
     PsiManager psiManager,
     GlobalSearchScope scope,
-    Processor<T> processor
+    @RequiredReadAction Predicate<T> processor
   ) {
-    final PsiClass aClass = JavaPsiFacade.getInstance(psiManager.getProject())
+    PsiClass aClass = JavaPsiFacade.getInstance(psiManager.getProject())
       .findClass(annotationClass, GlobalSearchScope.allScope(psiManager.getProject()));
     if (aClass != null) {
       AnnotatedElementsSearch.<T>searchElements(aClass, scope, elementClass).forEach(processor);
@@ -575,18 +575,18 @@ public class JamCommonUtil {
   public static boolean processObjectArrayValue(
     PsiAnnotation annotation,
     String attributeName,
-    Processor<PsiAnnotationMemberValue> processor
+    Predicate<PsiAnnotationMemberValue> processor
   ) {
     if (annotation != null) {
-      final PsiAnnotationMemberValue memberValue = annotation.findAttributeValue(attributeName);
+      PsiAnnotationMemberValue memberValue = annotation.findAttributeValue(attributeName);
       if (memberValue instanceof PsiArrayInitializerMemberValue arrayValue) {
         for (PsiAnnotationMemberValue value : arrayValue.getInitializers()) {
-          if (!processor.process(value)) {
+          if (!processor.test(value)) {
             return false;
           }
         }
       } else if (memberValue != null) {
-        if (!processor.process(memberValue)) {
+        if (!processor.test(memberValue)) {
           return false;
         }
       }
@@ -598,12 +598,12 @@ public class JamCommonUtil {
   public static PsiClass getPsiClass(@Nullable PsiAnnotationMemberValue psiAnnotationMemberValue) {
     PsiClass psiClass = null;
     if (psiAnnotationMemberValue instanceof PsiClassObjectAccessExpression classObjectAccessExpression) {
-      final PsiType type = classObjectAccessExpression.getOperand().getType();
+      PsiType type = classObjectAccessExpression.getOperand().getType();
       if (type instanceof PsiClassType classType) {
         psiClass = classType.resolve();
       }
     } else if (psiAnnotationMemberValue instanceof PsiExpression) {
-      final Object value = computeMemberValue(psiAnnotationMemberValue);
+      Object value = computeMemberValue(psiAnnotationMemberValue);
       if (value instanceof String stringValue) {
         String className = StringUtil.stripQuotesAroundValue(stringValue);
         psiClass = JavaPsiFacade.getInstance(psiAnnotationMemberValue.getProject())
@@ -617,15 +617,15 @@ public class JamCommonUtil {
   }
 
   // we can consider using AnnotationUtil methods instead
-  @Nullable
+  @RequiredReadAction
   @SuppressWarnings("unchecked")
-  public static <T> T getObjectValue(@Nullable PsiAnnotationMemberValue value, Class<T> clazz) {
+  public static <T> @Nullable T getObjectValue(@Nullable PsiAnnotationMemberValue value, Class<T> clazz) {
     boolean isString = clazz == String.class;
     if (ReflectionUtil.isAssignable(Enum.class, clazz)) {
       return (T) getEnumValue(value, (Class<Enum>) clazz);
     }
     //if (value instanceof PsiExpression) {
-    final Object obj = computeMemberValue(value);
+    Object obj = computeMemberValue(value);
     if (obj != null && ReflectionUtil.isAssignable(clazz, obj.getClass())) {
       return isString ? (T) StringUtil.stripQuotesAroundValue((String) obj) : (T) obj;
     }
@@ -633,16 +633,12 @@ public class JamCommonUtil {
     return null;
   }
 
-  @Nullable
   @RequiredReadAction
   @SuppressWarnings("unchecked")
-  public static <T extends Enum> T getEnumValue(PsiAnnotationMemberValue memberValue, Class<T> clazz) {
+  public static <T extends Enum> @Nullable T getEnumValue(PsiAnnotationMemberValue memberValue, Class<T> clazz) {
     assert ReflectionUtil.isAssignable(Enum.class, clazz);
-    if (memberValue instanceof PsiReferenceExpression psiReferenceExpression) {
-      final PsiElement psiElement = psiReferenceExpression.resolve();
-      if (psiElement instanceof PsiField psiField) {
-        return (T) Enum.valueOf(clazz, psiField.getName());
-      }
+    if (memberValue instanceof PsiReferenceExpression refExpr && refExpr.resolve() instanceof PsiField field) {
+      return Enum.valueOf(clazz, field.getName());
     }
     return null;
   }

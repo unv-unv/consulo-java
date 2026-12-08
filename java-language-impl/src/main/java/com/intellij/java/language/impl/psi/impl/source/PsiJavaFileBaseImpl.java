@@ -66,6 +66,7 @@ import java.util.Collection;
 import java.util.HashSet;
 import java.util.List;
 import java.util.function.Function;
+import java.util.function.Predicate;
 
 public abstract class PsiJavaFileBaseImpl extends PsiFileImpl implements PsiJavaFile {
     private static final Logger LOG = Logger.getInstance(PsiJavaFileBaseImpl.class);
@@ -590,7 +591,7 @@ public abstract class PsiJavaFileBaseImpl extends PsiFileImpl implements PsiJava
         }
     }
 
-    private static class MyResolveCacheProcessor implements Processor<SymbolCollectingProcessor.ResultWithContext> {
+    private static class MyResolveCacheProcessor implements Predicate<SymbolCollectingProcessor.ResultWithContext> {
         private final PsiScopeProcessor myProcessor;
         private final ResolveState myState;
 
@@ -600,13 +601,13 @@ public abstract class PsiJavaFileBaseImpl extends PsiFileImpl implements PsiJava
         }
 
         @Override
-        public boolean process(SymbolCollectingProcessor.ResultWithContext result) {
+        public boolean test(SymbolCollectingProcessor.ResultWithContext result) {
             final PsiElement context = result.getFileContext();
             myProcessor.handleEvent(JavaScopeProcessorEvent.SET_CURRENT_FILE_CONTEXT, context);
             final PsiNamedElement element = result.getElement();
 
-            if (element instanceof PsiClass && context instanceof PsiImportStatement) {
-                final PsiClass containingClass = ((PsiClass) element).getContainingClass();
+            if (element instanceof PsiClass psiClass && context instanceof PsiImportStatement) {
+                final PsiClass containingClass = psiClass.getContainingClass();
                 if (containingClass != null && containingClass.hasTypeParameters()) {
                     return myProcessor.execute(element, myState.put(PsiSubstitutor.KEY, createRawSubstitutor(containingClass)));
                 }

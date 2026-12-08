@@ -24,7 +24,7 @@ import consulo.usage.UsagePresentation;
 
 
 /**
- * User: cdr
+ * @author cdr
  */
 public class SliceDereferenceUsage extends SliceUsage {
   public SliceDereferenceUsage(PsiElement element, SliceUsage parent, PsiSubstitutor substitutor) {

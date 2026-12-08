@@ -39,8 +39,7 @@ import com.intellij.java.language.psi.PsiMethod;
 import com.intellij.java.language.psi.javadoc.PsiDocComment;
 import consulo.annotation.access.RequiredReadAction;
 import consulo.application.Application;
-import consulo.application.util.function.Computable;
-import consulo.application.util.function.Processor;
+import consulo.application.ReadAction;
 import consulo.content.base.BinariesOrderRootType;
 import consulo.content.bundle.Sdk;
 import consulo.content.library.Library;
@@ -72,11 +71,14 @@ import consulo.module.content.layer.orderEntry.ModuleExtensionWithSdkOrderEntry;
 import consulo.module.content.layer.orderEntry.OrderEntry;
 import consulo.platform.base.localize.CommonLocalize;
 import consulo.project.Project;
+import consulo.ui.annotation.RequiredUIAccess;
 import consulo.ui.ex.awt.Messages;
 import consulo.ui.ex.awt.UIUtil;
+import consulo.util.lang.function.ThrowableSupplier;
 import consulo.virtualFileSystem.VirtualFile;
 
 import java.util.*;
+import java.util.function.Predicate;
 
 public class GlobalJavaInspectionContextImpl extends GlobalJavaInspectionContext
 {
@@ -150,7 +152,7 @@ public class GlobalJavaInspectionContextImpl extends GlobalJavaInspectionContext
 		return manager.getExtension(RefJavaManager.MANAGER).getEntryPointsManager();
 	}
 
-	@RequiredReadAction
+	@RequiredUIAccess
 	@SuppressWarnings({"UseOfSystemOutOrSystemErr"})
 	public static boolean isInspectionsEnabled(boolean online, Project project)
 	{
@@ -242,7 +244,7 @@ public class GlobalJavaInspectionContextImpl extends GlobalJavaInspectionContext
 		return false;
 	}
 
-	private static <T extends Processor> void enqueueRequestImpl(
+	private static <T extends Predicate> void enqueueRequestImpl(
 		RefElement refElement,
 		Map<SmartPsiElementPointer, List<T>> requestMap,
 		T processor
@@ -267,6 +269,7 @@ public class GlobalJavaInspectionContextImpl extends GlobalJavaInspectionContext
 		myClassUsagesRequests = null;
 	}
 
+	@RequiredReadAction
 	public void processSearchRequests(GlobalInspectionContext context)
 	{
 		final RefManager refManager = context.getRefManager();
@@ -304,23 +307,14 @@ public class GlobalJavaInspectionContextImpl extends GlobalJavaInspectionContext
 			List<SmartPsiElementPointer> sortedIDs = getSortedIDs(myDerivedClassesRequests);
 			for (SmartPsiElementPointer sortedID : sortedIDs)
 			{
-				final PsiClass psiClass = (PsiClass) dereferenceInReadAction(sortedID);
+				PsiClass psiClass = (PsiClass) dereferenceInReadAction(sortedID);
 				if (psiClass == null)
 				{
 					continue;
 				}
 				context.incrementJobDoneAmount(
 					context.getStdJobDescriptors().FIND_EXTERNAL_USAGES,
-					Application.get().runReadAction(
-						new Computable<>()
-						{
-							@Override
-							public String compute()
-							{
-								return psiClass.getQualifiedName();
-							}
-						}
-					)
+					ReadAction.compute(psiClass::getQualifiedName)
 				);
 
 				List<DerivedClassesProcessor> processors = myDerivedClassesRequests.get(sortedID);
@@ -382,7 +376,7 @@ public class GlobalJavaInspectionContextImpl extends GlobalJavaInspectionContext
 			List<SmartPsiElementPointer> sortedIDs = getSortedIDs(myClassUsagesRequests);
 			for (SmartPsiElementPointer sortedID : sortedIDs)
 			{
-				final PsiClass psiClass = (PsiClass) dereferenceInReadAction(sortedID);
+				PsiClass psiClass = (PsiClass) dereferenceInReadAction(sortedID);
 				if (psiClass == null)
 				{
 					continue;
@@ -392,16 +386,7 @@ public class GlobalJavaInspectionContextImpl extends GlobalJavaInspectionContext
 				LOG.assertTrue(processors != null, psiClass.getClass().getName());
 				context.incrementJobDoneAmount(
 					context.getStdJobDescriptors().FIND_EXTERNAL_USAGES,
-					Application.get().runReadAction(
-						new Computable<>()
-						{
-							@Override
-							public String compute()
-							{
-								return psiClass.getQualifiedName();
-							}
-						}
-					)
+					ReadAction.compute(psiClass::getQualifiedName)
 				);
 
 				ReferencesSearch.search(psiClass, searchScope, false)
@@ -440,10 +425,10 @@ public class GlobalJavaInspectionContextImpl extends GlobalJavaInspectionContext
 	@RequiredReadAction
 	private static PsiElement dereferenceInReadAction(SmartPsiElementPointer sortedID)
 	{
-		return Application.get().runReadAction((Computable<PsiElement>)() -> sortedID.getElement());
+		return ReadAction.compute((ThrowableSupplier<PsiElement, RuntimeException>) sortedID::getElement);
 	}
 
-	private static <Member extends PsiMember, P extends Processor<Member>>
+	private static <Member extends PsiMember, P extends Predicate<Member>>
 	PsiElementProcessorAdapter<Member> createMembersProcessor(List<P> processors, AnalysisScope scope)
 	{
 		return new PsiElementProcessorAdapter<>((PsiElementProcessor<Member>)member -> {
@@ -454,7 +439,7 @@ public class GlobalJavaInspectionContextImpl extends GlobalJavaInspectionContext
 			List<P> processorsArrayed = new ArrayList<>(processors);
 			for (P processor : processorsArrayed)
 			{
-				if (!processor.process(member))
+				if (!processor.test(member))
 				{
 					processors.remove(processor);
 				}
@@ -564,8 +549,8 @@ public class GlobalJavaInspectionContextImpl extends GlobalJavaInspectionContext
 		}
 	}
 
-
 	@Override
+	@RequiredReadAction
 	public void performPostRunActivities(List<InspectionToolWrapper> needRepeatSearchRequest, GlobalInspectionContext context)
 	{
 		JobDescriptor progress = context.getStdJobDescriptors().FIND_EXTERNAL_USAGES;

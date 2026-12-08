@@ -27,17 +27,19 @@ import com.intellij.java.indexing.search.searches.ClassInheritorsSearch;
 import com.intellij.java.language.impl.codeInsight.completion.proc.VariablesProcessor;
 import com.intellij.java.language.impl.codeInsight.template.JavaTemplateUtil;
 import com.intellij.java.language.impl.psi.scope.util.PsiScopesUtil;
-import com.intellij.java.language.psi.PsiElementFactory;
 import com.intellij.java.language.psi.*;
+import com.intellij.java.language.psi.PsiElementFactory;
 import com.intellij.java.language.psi.codeStyle.JavaCodeStyleManager;
 import com.intellij.java.language.psi.codeStyle.VariableKind;
 import com.intellij.java.language.psi.search.PsiShortNamesCache;
 import com.intellij.java.language.psi.util.PsiTypesUtil;
 import com.intellij.java.language.psi.util.PsiUtil;
-import consulo.application.ApplicationManager;
+import consulo.annotation.access.RequiredReadAction;
+import consulo.annotation.access.RequiredWriteAction;
+import consulo.application.Application;
+import consulo.application.ReadAction;
+import consulo.application.WriteAction;
 import consulo.application.progress.ProgressManager;
-import consulo.application.util.function.Computable;
-import consulo.application.util.function.Processor;
 import consulo.codeEditor.Editor;
 import consulo.codeEditor.ScrollType;
 import consulo.codeEditor.util.EditorModificationUtil;
@@ -46,7 +48,6 @@ import consulo.document.util.TextRange;
 import consulo.fileTemplate.FileTemplate;
 import consulo.fileTemplate.FileTemplateManager;
 import consulo.fileTemplate.FileTemplateUtil;
-import consulo.java.analysis.impl.JavaQuickFixBundle;
 import consulo.java.analysis.impl.localize.JavaQuickFixLocalize;
 import consulo.language.WeighingComparable;
 import consulo.language.codeStyle.CodeStyleManager;
@@ -62,18 +63,17 @@ import consulo.language.psi.resolve.ResolveState;
 import consulo.language.psi.scope.GlobalSearchScope;
 import consulo.language.psi.util.PsiTreeUtil;
 import consulo.language.util.IncorrectOperationException;
-import consulo.language.util.ModuleUtilCore;
 import consulo.language.util.proximity.ProximityLocation;
 import consulo.language.util.proximity.PsiProximityComparator;
 import consulo.localize.LocalizeValue;
 import consulo.logging.Logger;
 import consulo.module.Module;
 import consulo.project.Project;
+import consulo.ui.annotation.RequiredUIAccess;
 import consulo.ui.ex.awt.DialogWrapper;
 import consulo.ui.ex.awt.Messages;
 import consulo.util.collection.ContainerUtil;
 import consulo.util.lang.Pair;
-import consulo.util.lang.StringUtil;
 import consulo.virtualFileSystem.fileType.FileType;
 import org.jspecify.annotations.Nullable;
 
@@ -87,8 +87,8 @@ public class CreateFromUsageUtils {
   private static final int MAX_GUESSED_MEMBERS_COUNT = 10;
 
   public static boolean isValidReference(PsiReference reference, boolean unresolvedOnly) {
-    if (!(reference instanceof PsiJavaReference)) return false;
-    JavaResolveResult[] results = ((PsiJavaReference)reference).multiResolve(true);
+    if (!(reference instanceof PsiJavaReference ref)) return false;
+    JavaResolveResult[] results = ref.multiResolve(true);
     if(results.length == 0) return false;
     if (!unresolvedOnly) {
       for (JavaResolveResult result : results) {
@@ -99,12 +99,13 @@ public class CreateFromUsageUtils {
     return true;
   }
 
+  @RequiredReadAction
   public static boolean isValidMethodReference(PsiReference reference, PsiMethodCallExpression call) {
-    if (!(reference instanceof PsiJavaReference)) return false;
+    if (!(reference instanceof PsiJavaReference ref)) return false;
     try {
-      JavaResolveResult candidate = ((PsiJavaReference) reference).advancedResolve(true);
+      JavaResolveResult candidate = ref.advancedResolve(true);
       PsiElement result = candidate.getElement();
-      return result instanceof PsiMethod && PsiUtil.isApplicable((PsiMethod)result, candidate.getSubstitutor(), call.getArgumentList());
+      return result instanceof PsiMethod method && PsiUtil.isApplicable(method, candidate.getSubstitutor(), call.getArgumentList());
     }
     catch (ClassCastException cce) {
       // rear case
@@ -112,29 +113,34 @@ public class CreateFromUsageUtils {
     }
   }
 
+  @RequiredReadAction
   public static boolean shouldCreateConstructor(PsiClass targetClass, PsiExpressionList argList, PsiMethod candidate) {
     if (argList == null) return false;
     if (candidate == null) {
-      return targetClass != null && !targetClass.isInterface() && !(targetClass instanceof PsiTypeParameter) &&
-             !(argList.getExpressions().length == 0 && targetClass.getConstructors().length == 0);
+      return targetClass != null
+        && !targetClass.isInterface()
+        && !(targetClass instanceof PsiTypeParameter)
+        && !(argList.getExpressions().length == 0 && targetClass.getConstructors().length == 0);
     }
     else {
       return !PsiUtil.isApplicable(candidate, PsiSubstitutor.EMPTY, argList);
     }
   }
 
+  @RequiredWriteAction
   public static void setupMethodBody(PsiMethod method) throws IncorrectOperationException {
     PsiClass aClass = method.getContainingClass();
     setupMethodBody(method, aClass);
   }
 
+  @RequiredWriteAction
   public static void setupMethodBody(PsiMethod method, PsiClass aClass) throws IncorrectOperationException {
     FileTemplate template = FileTemplateManager.getInstance(method.getProject()).getCodeTemplate(JavaTemplateUtil.TEMPLATE_FROM_USAGE_METHOD_BODY);
     setupMethodBody(method, aClass, template);
   }
 
-  public static void setupMethodBody(PsiMethod method, PsiClass aClass, FileTemplate template) throws
-                                                                                                                 IncorrectOperationException {
+  @RequiredWriteAction
+  public static void setupMethodBody(PsiMethod method, PsiClass aClass, FileTemplate template) throws IncorrectOperationException {
     PsiType returnType = method.getReturnType();
     if (returnType == null) {
       returnType = PsiType.VOID;
@@ -173,13 +179,10 @@ public class CreateFromUsageUtils {
         m = factory.createMethodFromText(methodText, aClass);
       }
       catch (IncorrectOperationException e) {
-        ApplicationManager.getApplication().invokeLater(new Runnable() {
-              @Override
-              public void run() {
-                Messages.showErrorDialog(JavaQuickFixBundle.message("new.method.body.template.error.text"),
-                                         JavaQuickFixBundle.message("new.method.body.template.error.title"));
-              }
-            });
+        ReadAction.run(() -> Messages.showErrorDialog(
+          JavaQuickFixLocalize.newMethodBodyTemplateErrorText().get(),
+          JavaQuickFixLocalize.newMethodBodyTemplateErrorTitle().get()
+        ));
         return;
       }
       PsiCodeBlock oldBody = method.getBody();
@@ -194,6 +197,7 @@ public class CreateFromUsageUtils {
     }
   }
 
+  @RequiredWriteAction
   public static void setupEditor(PsiMethod method, Editor newEditor) {
     PsiCodeBlock body = method.getBody();
     if (body != null) {
@@ -231,11 +235,13 @@ public class CreateFromUsageUtils {
     setupMethodParameters(method, builder, argumentList, substitutor, args);
   }
 
+  @RequiredWriteAction
   public static void setupMethodParameters(PsiMethod method, TemplateBuilder builder, PsiElement contextElement,
                                            PsiSubstitutor substitutor, PsiExpression[] arguments) {
     setupMethodParameters(method, builder, contextElement, substitutor, ContainerUtil.map2List(arguments, Pair.<PsiExpression, PsiType>createFunction(null)));
   }
 
+  @RequiredWriteAction
   public static void setupMethodParameters(PsiMethod method, TemplateBuilder builder, PsiElement contextElement,
                                            PsiSubstitutor substitutor, List<Pair<PsiExpression, PsiType>> arguments)
     throws IncorrectOperationException {
@@ -287,33 +293,28 @@ public class CreateFromUsageUtils {
       ExpectedTypeInfo info = ExpectedTypesProvider.createInfo(argType, ExpectedTypeInfo.TYPE_OR_SUPERTYPE, argType, TailType.NONE);
 
       PsiElement context = PsiTreeUtil.getParentOfType(contextElement, PsiClass.class, PsiMethod.class);
-      guesser.setupTypeElement(parameter.getTypeElement(), new ExpectedTypeInfo[]{info},
-                               substitutor, builder, context, containingClass);
+      guesser.setupTypeElement(parameter.getTypeElement(), new ExpectedTypeInfo[]{info}, substitutor, builder, context, containingClass);
 
       Expression expression = new ParameterNameExpression(names);
       builder.replaceElement(parameter.getNameIdentifier(), expression);
     }
   }
 
-  @Nullable
-  public static PsiClass createClass(final PsiJavaCodeReferenceElement referenceElement,
-                                     final CreateClassKind classKind,
-                                     String superClassName) {
-    assert !ApplicationManager.getApplication().isWriteAccessAllowed();
+  @RequiredUIAccess
+  public static @Nullable PsiClass createClass(
+    PsiJavaCodeReferenceElement referenceElement,
+    final CreateClassKind classKind,
+    String superClassName
+  ) {
+    assert !Application.get().isWriteAccessAllowed();
     final String name = referenceElement.getReferenceName();
 
-    final PsiElement qualifierElement;
+    PsiElement qualifierElement;
     if (referenceElement.getQualifier() instanceof PsiJavaCodeReferenceElement) {
       PsiJavaCodeReferenceElement qualifier = (PsiJavaCodeReferenceElement) referenceElement.getQualifier();
       qualifierElement = qualifier == null? null : qualifier.resolve();
       if (qualifierElement instanceof PsiClass) {
-        return ApplicationManager.getApplication().runWriteAction(
-          new Computable<PsiClass>() {
-            @Override
-            public PsiClass compute() {
-              return createClassInQualifier((PsiClass)qualifierElement, classKind, name, referenceElement);
-            }
-          });
+        return WriteAction.compute(() -> createClassInQualifier((PsiClass) qualifierElement, classKind, name, referenceElement));
       }
     }
     else {
@@ -322,11 +323,11 @@ public class CreateFromUsageUtils {
 
     PsiManager manager = referenceElement.getManager();
     PsiFile sourceFile = referenceElement.getContainingFile();
-    final Module module = ModuleUtilCore.findModuleForPsiElement(sourceFile);
+    final Module module = sourceFile.getModule();
     PsiJavaPackage aPackage = findTargetPackage(qualifierElement, manager, sourceFile);
     if (aPackage == null) return null;
     PsiDirectory targetDirectory;
-    if (!ApplicationManager.getApplication().isUnitTestMode()) {
+    if (!Application.get().isUnitTestMode()) {
       Project project = manager.getProject();
       LocalizeValue title = JavaQuickFixLocalize.createClassTitle(classKind.getDescription().capitalize());
 
@@ -368,6 +369,7 @@ public class CreateFromUsageUtils {
     return aPackage;
   }
 
+  @RequiredWriteAction
   public static PsiClass createClassInQualifier(PsiClass psiClass,
                                                 CreateClassKind classKind,
                                                 String name,
@@ -391,108 +393,110 @@ public class CreateFromUsageUtils {
     }
   }
 
-  public static PsiClass createClass(final CreateClassKind classKind,
-                                      final PsiDirectory directory,
-                                      final String name,
-                                      PsiManager manager,
-                                      final PsiElement contextElement,
-                                      final PsiFile sourceFile,
-                                      final String superClassName) {
-    final JavaPsiFacade facade = JavaPsiFacade.getInstance(manager.getProject());
-    final PsiElementFactory factory = facade.getElementFactory();
+  @RequiredUIAccess
+  public static @Nullable PsiClass createClass(
+    CreateClassKind classKind,
+    PsiDirectory directory,
+    String name,
+    PsiManager manager,
+    PsiElement contextElement,
+    PsiFile sourceFile,
+    String superClassName
+  ) {
+    JavaPsiFacade facade = JavaPsiFacade.getInstance(manager.getProject());
+    PsiElementFactory factory = facade.getElementFactory();
 
-    return ApplicationManager.getApplication().runWriteAction(
-      new Computable<PsiClass>() {
-        @Override
-        public PsiClass compute() {
+    return WriteAction.compute(() -> {
+      try {
+        PsiClass targetClass;
+        if (directory != null) {
           try {
-            PsiClass targetClass;
-            if (directory != null) {
-              try {
-                if (classKind == CreateClassKind.INTERFACE) {
-                  targetClass = JavaDirectoryService.getInstance().createInterface(directory, name);
-                }
-                else if (classKind == CreateClassKind.CLASS) {
-                  targetClass = JavaDirectoryService.getInstance().createClass(directory, name);
-                }
-                else if (classKind == CreateClassKind.ENUM) {
-                  targetClass = JavaDirectoryService.getInstance().createEnum(directory, name);
-                }
-                else if (classKind == CreateClassKind.ANNOTATION) {
-                  targetClass = JavaDirectoryService.getInstance().createAnnotationType(directory, name);
-                }
-                else {
-                  LOG.error("Unknown kind of a class to create");
-                  return null;
-                }
-              }
-              catch (IncorrectOperationException e) {
-                scheduleFileOrPackageCreationFailedMessageBox(e, name, directory, false);
-                return null;
-              }
-              if (!facade.getResolveHelper().isAccessible(targetClass, contextElement, null)) {
-                PsiUtil.setModifierProperty(targetClass, PsiModifier.PUBLIC, true);
-              }
+            if (classKind == CreateClassKind.INTERFACE) {
+              targetClass = JavaDirectoryService.getInstance().createInterface(directory, name);
             }
-            else { //tests
-              PsiClass aClass;
-              if (classKind == CreateClassKind.INTERFACE) {
-                aClass = factory.createInterface(name);
-              }
-              else if (classKind == CreateClassKind.CLASS) {
-                aClass = factory.createClass(name);
-              }
-              else if (classKind == CreateClassKind.ENUM) {
-                aClass = factory.createEnum(name);
-              }
-              else if (classKind == CreateClassKind.ANNOTATION) {
-                aClass = factory.createAnnotationType(name);
-              }
-              else {
-                LOG.error("Unknown kind of a class to create");
-                return null;
-              }
-              targetClass = (PsiClass) sourceFile.add(aClass);
+            else if (classKind == CreateClassKind.CLASS) {
+              targetClass = JavaDirectoryService.getInstance().createClass(directory, name);
             }
-
-            if (superClassName != null && (classKind != CreateClassKind.ENUM || !superClassName.equals(CommonClassNames.JAVA_LANG_ENUM))) {
-              PsiClass superClass =
-                facade.findClass(superClassName, targetClass.getResolveScope());
-              PsiJavaCodeReferenceElement superClassReference = factory.createReferenceElementByFQClassName(superClassName, targetClass.getResolveScope());
-              PsiReferenceList list = classKind == CreateClassKind.INTERFACE || superClass == null || !superClass.isInterface() ?
-                targetClass.getExtendsList() : targetClass.getImplementsList();
-              list.add(superClassReference);
+            else if (classKind == CreateClassKind.ENUM) {
+              targetClass = JavaDirectoryService.getInstance().createEnum(directory, name);
             }
-            if (contextElement instanceof PsiJavaCodeReferenceElement) {
-              CreateFromUsageBaseFix.setupGenericParameters(targetClass, (PsiJavaCodeReferenceElement)contextElement);
+            else if (classKind == CreateClassKind.ANNOTATION) {
+              targetClass = JavaDirectoryService.getInstance().createAnnotationType(directory, name);
             }
-            return targetClass;
+            else {
+              LOG.error("Unknown kind of a class to create");
+              return null;
+            }
           }
           catch (IncorrectOperationException e) {
-            LOG.error(e);
+            scheduleFileOrPackageCreationFailedMessageBox(e, name, directory, false);
             return null;
           }
+          if (!facade.getResolveHelper().isAccessible(targetClass, contextElement, null)) {
+            PsiUtil.setModifierProperty(targetClass, PsiModifier.PUBLIC, true);
+          }
         }
-      });
-  }
+        else { //tests
+          PsiClass aClass;
+          if (classKind == CreateClassKind.INTERFACE) {
+            aClass = factory.createInterface(name);
+          }
+          else if (classKind == CreateClassKind.CLASS) {
+            aClass = factory.createClass(name);
+          }
+          else if (classKind == CreateClassKind.ENUM) {
+            aClass = factory.createEnum(name);
+          }
+          else if (classKind == CreateClassKind.ANNOTATION) {
+            aClass = factory.createAnnotationType(name);
+          }
+          else {
+            LOG.error("Unknown kind of a class to create");
+            return null;
+          }
+          targetClass = (PsiClass) sourceFile.add(aClass);
+        }
 
-  public static void scheduleFileOrPackageCreationFailedMessageBox(final IncorrectOperationException e, final String name, final PsiDirectory directory,
-                                                      final boolean isPackage) {
-    ApplicationManager.getApplication().invokeLater(new Runnable() {
-      @Override
-      public void run() {
-        Messages.showErrorDialog(JavaQuickFixBundle.message(
-          isPackage ? "cannot.create.java.package.error.text" : "cannot.create.java.file.error.text", name, directory.getVirtualFile().getName(), e.getLocalizedMessage()),
-                                 JavaQuickFixBundle.message(
-                                   isPackage ? "cannot.create.java.package.error.title" : "cannot.create.java.file.error.title"));
+        if (superClassName != null && (classKind != CreateClassKind.ENUM || !superClassName.equals(CommonClassNames.JAVA_LANG_ENUM))) {
+          PsiClass superClass =
+            facade.findClass(superClassName, targetClass.getResolveScope());
+          PsiJavaCodeReferenceElement superClassReference = factory.createReferenceElementByFQClassName(superClassName, targetClass.getResolveScope());
+          PsiReferenceList list = classKind == CreateClassKind.INTERFACE || superClass == null || !superClass.isInterface() ?
+            targetClass.getExtendsList() : targetClass.getImplementsList();
+          list.add(superClassReference);
+        }
+        if (contextElement instanceof PsiJavaCodeReferenceElement) {
+          CreateFromUsageBaseFix.setupGenericParameters(targetClass, (PsiJavaCodeReferenceElement)contextElement);
+        }
+        return targetClass;
+      }
+      catch (IncorrectOperationException e) {
+        LOG.error(e);
+        return null;
       }
     });
+  }
+
+  public static void scheduleFileOrPackageCreationFailedMessageBox(
+    IncorrectOperationException e,
+    String name,
+    PsiDirectory directory,
+    boolean isPackage
+  ) {
+    Application.get().invokeLater(() -> Messages.showErrorDialog(
+      isPackage
+        ? JavaQuickFixLocalize.cannotCreateJavaPackageErrorText(name, directory.getVirtualFile().getName(), e.getLocalizedMessage()).get()
+        : JavaQuickFixLocalize.cannotCreateJavaFileErrorText(name, directory.getVirtualFile().getName(), e.getLocalizedMessage()).get(),
+      isPackage
+        ? JavaQuickFixLocalize.cannotCreateJavaPackageErrorTitle().get()
+        : JavaQuickFixLocalize.cannotCreateJavaFileErrorTitle().get()
+    ));
   }
 
   public static PsiReferenceExpression[] collectExpressions(final PsiExpression expression, Class<? extends PsiElement>... scopes) {
     PsiElement parent = PsiTreeUtil.getParentOfType(expression, scopes);
 
-    final List<PsiReferenceExpression> result = new ArrayList<PsiReferenceExpression>();
+    final List<PsiReferenceExpression> result = new ArrayList<>();
     JavaRecursiveElementWalkingVisitor visitor = new JavaRecursiveElementWalkingVisitor() {
       @Override public void visitReferenceExpression(PsiReferenceExpression expr) {
         if (expression instanceof PsiReferenceExpression) {
@@ -521,18 +525,18 @@ public class CreateFromUsageUtils {
   }
 
   public static PsiVariable[] guessMatchingVariables (final PsiExpression expression) {
-    List<ExpectedTypeInfo[]> typesList = new ArrayList<ExpectedTypeInfo[]>();
-    List<String> expectedMethodNames = new ArrayList<String>();
-    List<String> expectedFieldNames  = new ArrayList<String>();
+    List<ExpectedTypeInfo[]> typesList = new ArrayList<>();
+    List<String> expectedMethodNames = new ArrayList<>();
+    List<String> expectedFieldNames  = new ArrayList<>();
 
     getExpectedInformation(expression, typesList, expectedMethodNames, expectedFieldNames);
 
-    final List<PsiVariable> list = new ArrayList<PsiVariable>();
+    final List<PsiVariable> list = new ArrayList<>();
     VariablesProcessor varproc = new VariablesProcessor("", true, list){
       @Override
       public boolean execute(PsiElement element, ResolveState state) {
-        if(!(element instanceof PsiField) ||
-           JavaPsiFacade.getInstance(element.getProject()).getResolveHelper().isAccessible((PsiField)element, expression, null)) {
+        if(!(element instanceof PsiField field) ||
+           JavaPsiFacade.getInstance(element.getProject()).getResolveHelper().isAccessible(field, expression, null)) {
           return super.execute(element, state);
         }
         return true;
@@ -543,7 +547,7 @@ public class CreateFromUsageUtils {
 
     ExpectedTypeInfo[] infos = ExpectedTypeUtil.intersect(typesList);
 
-    List<PsiVariable> result = new ArrayList<PsiVariable>();
+    List<PsiVariable> result = new ArrayList<>();
     nextVar:
     for (PsiVariable variable : allVars) {
       PsiType varType = variable.getType();
@@ -623,20 +627,21 @@ public class CreateFromUsageUtils {
       return ExpectedTypeInfo.EMPTY_ARRAY;
     }
     PsiType type = argumentTypes[0];
-    if (type instanceof PsiPrimitiveType) {
-      type = ((PsiPrimitiveType)type).getBoxedType(methodCall);
+    if (type instanceof PsiPrimitiveType primitiveType) {
+      type = primitiveType.getBoxedType(methodCall);
     }
     if (type == null) return ExpectedTypeInfo.EMPTY_ARRAY;
     return new ExpectedTypeInfo[]{ExpectedTypesProvider.createInfo(type, ExpectedTypeInfo.TYPE_STRICTLY, type, TailType.NONE)};
   }
 
+  @RequiredReadAction
   public static ExpectedTypeInfo[] guessExpectedTypes (PsiExpression expression, boolean allowVoidType) {
-        PsiManager manager = expression.getManager();
+    PsiManager manager = expression.getManager();
     GlobalSearchScope resolveScope = expression.getResolveScope();
 
-    List<ExpectedTypeInfo[]> typesList = new ArrayList<ExpectedTypeInfo[]>();
-    List<String> expectedMethodNames = new ArrayList<String>();
-    List<String> expectedFieldNames  = new ArrayList<String>();
+    List<ExpectedTypeInfo[]> typesList = new ArrayList<>();
+    List<String> expectedMethodNames = new ArrayList<>();
+    List<String> expectedFieldNames  = new ArrayList<>();
 
     getExpectedInformation(expression, typesList, expectedMethodNames, expectedFieldNames);
 
@@ -666,7 +671,7 @@ public class CreateFromUsageUtils {
 
     ExpectedTypeInfo[] expectedTypes = ExpectedTypeUtil.intersect(typesList);
     if (expectedTypes.length == 0 && !typesList.isEmpty()) {
-      List<ExpectedTypeInfo> union = new ArrayList<ExpectedTypeInfo>();
+      List<ExpectedTypeInfo> union = new ArrayList<>();
       for (ExpectedTypeInfo[] aTypesList : typesList) {
         ContainerUtil.addAll(union, (ExpectedTypeInfo[])aTypesList);
       }
@@ -681,15 +686,14 @@ public class CreateFromUsageUtils {
     return expectedTypes;
   }
 
-
-  @Nullable
-  public static PsiType[] guessType(PsiExpression expression, final boolean allowVoidType) {
+  @RequiredReadAction
+  public static PsiType @Nullable [] guessType(PsiExpression expression, final boolean allowVoidType) {
     final PsiManager manager = expression.getManager();
     final GlobalSearchScope resolveScope = expression.getResolveScope();
 
-    List<ExpectedTypeInfo[]> typesList = new ArrayList<ExpectedTypeInfo[]>();
-    final List<String> expectedMethodNames = new ArrayList<String>();
-    final List<String> expectedFieldNames  = new ArrayList<String>();
+    List<ExpectedTypeInfo[]> typesList = new ArrayList<>();
+    final List<String> expectedMethodNames = new ArrayList<>();
+    final List<String> expectedFieldNames  = new ArrayList<>();
 
     getExpectedInformation(expression, typesList, expectedMethodNames, expectedFieldNames);
 
@@ -718,7 +722,7 @@ public class CreateFromUsageUtils {
 
     ExpectedTypeInfo[] expectedTypes = ExpectedTypeUtil.intersect(typesList);
     if (expectedTypes.length == 0 && !typesList.isEmpty()) {
-      List<ExpectedTypeInfo> union = new ArrayList<ExpectedTypeInfo>();
+      List<ExpectedTypeInfo> union = new ArrayList<>();
       for (ExpectedTypeInfo[] aTypesList : typesList) {
         ContainerUtil.addAll(union, (ExpectedTypeInfo[])aTypesList);
       }
@@ -730,9 +734,9 @@ public class CreateFromUsageUtils {
     }
     else {
       //Double check to avoid expensive operations on PsiClassTypes
-      final Set<PsiType> typesSet = new HashSet<PsiType>();
+      final Set<PsiType> typesSet = new HashSet<>();
 
-      PsiTypeVisitor<PsiType> visitor = new PsiTypeVisitor<PsiType>() {
+      PsiTypeVisitor<PsiType> visitor = new PsiTypeVisitor<>() {
         @Override
         @Nullable
         public PsiType visitType(PsiType type) {
@@ -782,33 +786,31 @@ public class CreateFromUsageUtils {
     }
   }
 
+  @RequiredReadAction
   private static void addMemberInfo(PsiMember[] members,
-                                    final PsiExpression expression,
+                                    PsiExpression expression,
                                     List<ExpectedTypeInfo[]> types,
                                     PsiElementFactory factory) {
-    Arrays.sort(members, new Comparator<PsiMember>() {
-      @Override
-      public int compare(PsiMember m1, PsiMember m2) {
-        ProgressManager.checkCanceled();
-        int result = JavaStatisticsManager.createInfo(null, m2).getUseCount() - JavaStatisticsManager.createInfo(null, m1).getUseCount();
-        if (result != 0) return result;
-        PsiClass aClass = m1.getContainingClass();
-        PsiClass bClass = m2.getContainingClass();
-        if (aClass == null || bClass == null) return 0;
-        result = JavaStatisticsManager.createInfo(null, bClass).getUseCount() - JavaStatisticsManager.createInfo(null, aClass).getUseCount();
-        if (result != 0) return result;
+    Arrays.sort(members, (m1, m2) -> {
+      ProgressManager.checkCanceled();
+      int result = JavaStatisticsManager.createInfo(null, m2).getUseCount() - JavaStatisticsManager.createInfo(null, m1).getUseCount();
+      if (result != 0) return result;
+      PsiClass aClass = m1.getContainingClass();
+      PsiClass bClass = m2.getContainingClass();
+      if (aClass == null || bClass == null) return 0;
+      result = JavaStatisticsManager.createInfo(null, bClass).getUseCount() - JavaStatisticsManager.createInfo(null, aClass).getUseCount();
+      if (result != 0) return result;
 
-        WeighingComparable<PsiElement,ProximityLocation> proximity1 = PsiProximityComparator.getProximity(m1, expression);
-        WeighingComparable<PsiElement,ProximityLocation> proximity2 = PsiProximityComparator.getProximity(m2, expression);
-        if (proximity1 != null && proximity2 != null) {
-          return proximity2.compareTo(proximity1);
-        }
-
-        return 0;
+      WeighingComparable<PsiElement,ProximityLocation> proximity1 = PsiProximityComparator.getProximity(m1, expression);
+      WeighingComparable<PsiElement,ProximityLocation> proximity2 = PsiProximityComparator.getProximity(m2, expression);
+      if (proximity1 != null && proximity2 != null) {
+        return proximity2.compareTo(proximity1);
       }
+
+      return 0;
     });
 
-    List<ExpectedTypeInfo> l = new ArrayList<ExpectedTypeInfo>();
+    List<ExpectedTypeInfo> l = new ArrayList<>();
     PsiManager manager = expression.getManager();
     JavaPsiFacade facade = JavaPsiFacade.getInstance(manager.getProject());
     for (PsiMember member : members) {
@@ -818,9 +820,8 @@ public class CreateFromUsageUtils {
 
       if (facade.getResolveHelper().isAccessible(member, expression, null)) {
         PsiClassType type;
-        PsiElement pparent = expression.getParent().getParent();
-        if (pparent instanceof PsiMethodCallExpression && member instanceof PsiMethod) {
-          PsiSubstitutor substitutor = ExpectedTypeUtil.inferSubstitutor((PsiMethod)member, (PsiMethodCallExpression)pparent, false);
+        if (expression.getParent().getParent() instanceof PsiMethodCallExpression call && member instanceof PsiMethod method) {
+          PsiSubstitutor substitutor = ExpectedTypeUtil.inferSubstitutor(method, call, false);
           if (substitutor == null) {
             type = factory.createType(aClass);
           }
@@ -849,6 +850,7 @@ public class CreateFromUsageUtils {
     return false;
   }
 
+  @RequiredReadAction
   public static boolean shouldShowTag(int offset, PsiElement namedElement, PsiElement element) {
     if (namedElement == null) return false;
     TextRange range = namedElement.getTextRange();
@@ -857,38 +859,41 @@ public class CreateFromUsageUtils {
     return isInNamedElement || element.getTextRange().contains(offset-1);
   }
 
-  public static void addClassesWithMember(String memberName, PsiFile file, Set<String> possibleClassNames, boolean method,
-                                          boolean staticAccess) {
+  @RequiredReadAction
+  public static void addClassesWithMember(
+    String memberName,
+    PsiFile file,
+    Set<String> possibleClassNames,
+    boolean method,
+    boolean staticAccess
+  ) {
     addClassesWithMember(memberName, file, possibleClassNames, method, staticAccess, true);
   }
 
-  public static void addClassesWithMember(final String memberName, final PsiFile file, final Set<String> possibleClassNames, final boolean method,
-                                          boolean staticAccess,
-                                          boolean addObjectInheritors) {
+  @RequiredReadAction
+  public static void addClassesWithMember(
+    String memberName,
+    PsiFile file,
+    Set<String> possibleClassNames,
+    boolean method,
+    boolean staticAccess,
+    boolean addObjectInheritors
+  ) {
     Project project = file.getProject();
-    Module moduleForFile = ModuleUtilCore.findModuleForPsiElement(file);
+    Module moduleForFile = file.getModule();
     if (moduleForFile == null) return;
 
-    final GlobalSearchScope searchScope = ApplicationManager.getApplication().runReadAction(new Computable<GlobalSearchScope>() {
-      @Override
-      public GlobalSearchScope compute() {
-        return file.getResolveScope();
-      }
-    });
+    GlobalSearchScope searchScope = ReadAction.compute(file::getResolveScope);
     GlobalSearchScope descendantsSearchScope = GlobalSearchScope.moduleWithDependenciesScope(moduleForFile);
     JavaPsiFacade facade = JavaPsiFacade.getInstance(project);
-    final PsiShortNamesCache cache = PsiShortNamesCache.getInstance(project);
+    PsiShortNamesCache cache = PsiShortNamesCache.getInstance(project);
 
     if (handleObjectMethod(possibleClassNames, facade, searchScope, method, memberName, staticAccess, addObjectInheritors)) {
       return;
     }
 
-    PsiMember[] members = ApplicationManager.getApplication().runReadAction(new Computable<PsiMember[]>() {
-      @Override
-      public PsiMember[] compute() {
-        return method ? cache.getMethodsByName(memberName, searchScope) : cache.getFieldsByName(memberName, searchScope);
-      }
-    });
+    PsiMember[] members =
+      ReadAction.compute(() -> method ? cache.getMethodsByName(memberName, searchScope) : cache.getFieldsByName(memberName, searchScope));
 
     for (int i = 0; i < members.length; ++i) {
       PsiMember member = members[i];
@@ -899,13 +904,11 @@ public class CreateFromUsageUtils {
           String qName = getQualifiedName(containingClass);
           if (qName == null) continue;
 
-          ClassInheritorsSearch.search(containingClass, descendantsSearchScope, true, true, false).forEach(new Processor<PsiClass>() {
-            @Override
-            public boolean process(PsiClass psiClass) {
+          ClassInheritorsSearch.search(containingClass, descendantsSearchScope, true, true, false)
+            .forEach(psiClass -> {
               ContainerUtil.addIfNotNull(possibleClassNames, getQualifiedName(psiClass));
               return true;
-            }
-          });
+            });
 
           possibleClassNames.add(qName);
         }
@@ -914,22 +917,27 @@ public class CreateFromUsageUtils {
     }
   }
 
-  private static boolean handleObjectMethod(Set<String> possibleClassNames, final JavaPsiFacade facade, final GlobalSearchScope searchScope, final boolean method, final String memberName, final boolean staticAccess, boolean addInheritors) {
-    final PsiShortNamesCache cache = PsiShortNamesCache.getInstance(facade.getProject());
-    final boolean[] allClasses = {false};
-    ApplicationManager.getApplication().runReadAction(new Runnable() {
-      @Override
-      public void run() {
-        PsiClass objectClass = facade.findClass(CommonClassNames.JAVA_LANG_OBJECT, searchScope);
-        if (objectClass != null) {
-          if (method && objectClass.findMethodsByName(memberName, false).length > 0) {
+  private static boolean handleObjectMethod(
+    Set<String> possibleClassNames,
+    JavaPsiFacade facade,
+    GlobalSearchScope searchScope,
+    boolean method,
+    String memberName,
+    boolean staticAccess,
+    boolean addInheritors
+  ) {
+    PsiShortNamesCache cache = PsiShortNamesCache.getInstance(facade.getProject());
+    boolean[] allClasses = {false};
+    ReadAction.run(() -> {
+      PsiClass objectClass = facade.findClass(CommonClassNames.JAVA_LANG_OBJECT, searchScope);
+      if (objectClass != null) {
+        if (method && objectClass.findMethodsByName(memberName, false).length > 0) {
+          allClasses[0] = true;
+        }
+        else if (!method) {
+          PsiField field = objectClass.findFieldByName(memberName, false);
+          if (hasCorrectModifiers(field, staticAccess)) {
             allClasses[0] = true;
-          }
-          else if (!method) {
-            PsiField field = objectClass.findFieldByName(memberName, false);
-            if (hasCorrectModifiers(field, staticAccess)) {
-              allClasses[0] = true;
-            }
           }
         }
       }
@@ -941,19 +949,9 @@ public class CreateFromUsageUtils {
         return true;
       }
 
-      String[] strings = ApplicationManager.getApplication().runReadAction(new Computable<String[]>() {
-        @Override
-        public String[] compute() {
-          return cache.getAllClassNames();
-        }
-      });
-      for (final String className : strings) {
-        PsiClass[] classes = ApplicationManager.getApplication().runReadAction(new Computable<PsiClass[]>() {
-          @Override
-          public PsiClass[] compute() {
-            return cache.getClassesByName(className, searchScope);
-          }
-        });
+      String[] strings = ReadAction.compute(cache::getAllClassNames);
+      for (String className : strings) {
+        PsiClass[] classes = ReadAction.compute(() -> cache.getClassesByName(className, searchScope));
         for (PsiClass aClass : classes) {
           String qname = getQualifiedName(aClass);
           ContainerUtil.addIfNotNull(possibleClassNames, qname);
@@ -964,28 +962,12 @@ public class CreateFromUsageUtils {
     return false;
   }
 
-  @Nullable
-  private static String getQualifiedName(final PsiClass aClass) {
-    return ApplicationManager.getApplication().runReadAction(new Computable<String>() {
-      @Nullable
-      @Override
-      public String compute() {
-        return aClass.getQualifiedName();
-      }
-    });
+  private static @Nullable String getQualifiedName(PsiClass aClass) {
+    return ReadAction.compute(aClass::getQualifiedName);
   }
 
-  private static boolean hasCorrectModifiers(@Nullable final PsiMember member, final boolean staticAccess) {
-    if (member == null) {
-      return false;
-    }
-
-    return ApplicationManager.getApplication().runReadAction(new Computable<Boolean>() {
-      @Override
-      public Boolean compute() {
-        return !member.hasModifierProperty(PsiModifier.PRIVATE) && member.hasModifierProperty(PsiModifier.STATIC) == staticAccess;
-      }
-    }).booleanValue();
+  private static boolean hasCorrectModifiers(@Nullable PsiMember member, boolean staticAccess) {
+    return member != null && ReadAction.compute(() -> !member.isPrivate() && member.isStatic() == staticAccess);
   }
 
   private static class ParameterNameExpression extends Expression {
@@ -996,6 +978,7 @@ public class CreateFromUsageUtils {
     }
 
     @Override
+    @RequiredReadAction
     public Result calculateResult(ExpressionContext context) {
       LookupElement[] lookupItems = calculateLookupItems(context);
       if (lookupItems.length == 0) return new TextResult("");
@@ -1009,6 +992,7 @@ public class CreateFromUsageUtils {
     }
 
     @Override
+    @RequiredReadAction
     public LookupElement[] calculateLookupItems(ExpressionContext context) {
       Project project = context.getProject();
       int offset = context.getStartOffset();
@@ -1030,13 +1014,13 @@ public class CreateFromUsageUtils {
 
       PsiParameter parameter = PsiTreeUtil.getParentOfType(elementAt, PsiParameter.class);
 
-      Set<String> parameterNames = new HashSet<String>();
+      Set<String> parameterNames = new HashSet<>();
       for (PsiParameter psiParameter : parameterList.getParameters()) {
         if (psiParameter == parameter) continue;
         parameterNames.add(psiParameter.getName());
       }
 
-      Set<LookupElement> set = new LinkedHashSet<LookupElement>();
+      Set<LookupElement> set = new LinkedHashSet<>();
 
       for (String name : myNames) {
         if (parameterNames.contains(name)) {

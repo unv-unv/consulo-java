@@ -18,10 +18,10 @@ package com.intellij.jam;
 import com.intellij.jam.reflect.JamAnnotationMeta;
 import com.intellij.jam.reflect.JamMemberMeta;
 import com.intellij.java.language.psi.*;
+import consulo.annotation.access.RequiredReadAction;
 import consulo.annotation.component.ComponentScope;
 import consulo.annotation.component.ServiceAPI;
 import consulo.annotation.component.ServiceImpl;
-import consulo.application.util.function.Processor;
 import consulo.language.psi.PsiElement;
 import consulo.language.psi.PsiInvalidElementAccessException;
 import consulo.language.psi.PsiManager;
@@ -37,6 +37,7 @@ import org.jspecify.annotations.Nullable;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.function.Predicate;
 
 import static com.intellij.jam.model.util.JamCommonUtil.findAnnotatedElements;
 import static com.intellij.jam.model.util.JamCommonUtil.getSuperClassList;
@@ -48,192 +49,192 @@ import static com.intellij.jam.model.util.JamCommonUtil.getSuperClassList;
 @ServiceAPI(ComponentScope.PROJECT)
 @ServiceImpl
 public class JamService {
-  public static final SemKey<JamMemberMeta> MEMBER_META_KEY = SemKey.createKey("JamMemberMeta");
-  public static final SemKey<JamAnnotationMeta> ANNO_META_KEY = SemKey.createKey("JamAnnotationMeta");
-  public static final SemKey<JamElement> JAM_ELEMENT_KEY = SemKey.createKey("JamElement");
+    public static final SemKey<JamMemberMeta> MEMBER_META_KEY = SemKey.createKey("JamMemberMeta");
+    public static final SemKey<JamAnnotationMeta> ANNO_META_KEY = SemKey.createKey("JamAnnotationMeta");
+    public static final SemKey<JamElement> JAM_ELEMENT_KEY = SemKey.createKey("JamElement");
 
-  private final PsiManager myPsiManager;
-  private final SemService mySemService;
+    private final PsiManager myPsiManager;
+    private final SemService mySemService;
 
-  @Inject
-  protected JamService(PsiManager psiManager, SemService semService) {
-    myPsiManager = psiManager;
-    mySemService = semService;
-  }
+    @Inject
+    protected JamService(PsiManager psiManager, SemService semService) {
+        myPsiManager = psiManager;
+        mySemService = semService;
+    }
 
-  public static JamService getJamService(Project p) {
-    return p.getInstance(JamService.class);
-  }
+    public static JamService getJamService(Project p) {
+        return p.getInstance(JamService.class);
+    }
 
-  public static void processMembers(PsiClass psiClass,
-                                    boolean checkClass,
-                                    boolean checkMethods,
-                                    boolean checkFields,
-                                    boolean checkDeep,
-                                    Processor<PsiMember> processor) {
-    if (checkClass) {
-      if (checkDeep) {
-        for (final PsiClass curClass : getSuperClassList(psiClass)) {
-          processor.process(curClass);
+    public static void processMembers(
+        PsiClass psiClass,
+        boolean checkClass,
+        boolean checkMethods,
+        boolean checkFields,
+        boolean checkDeep,
+        Predicate<PsiMember> processor
+    ) {
+        if (checkClass) {
+            if (checkDeep) {
+                for (PsiClass curClass : getSuperClassList(psiClass)) {
+                    processor.test(curClass);
+                }
+            }
+            else {
+                processor.test(psiClass);
+            }
         }
-      }
-      else {
-        processor.process(psiClass);
-      }
-    }
-    if (checkMethods) {
-      ContainerUtil.process(Arrays.asList(checkDeep ? psiClass.getAllMethods() : psiClass.getMethods()), processor);
-    }
-    if (checkFields) {
-      ContainerUtil.process(Arrays.asList(checkDeep ? psiClass.getAllFields() : psiClass.getFields()), processor);
-    }
-  }
-
-  @Nullable
-  @Deprecated
-  public <T extends JamElement> T getJamElement(Class<T> key, PsiElement psi) {
-    for (JamElement element : mySemService.getSemElements(JAM_ELEMENT_KEY, psi)) {
-      if (key.isInstance(element)) {
-        return (T)element;
-      }
-    }
-    return null;
-  }
-
-  @Nullable
-  public <T extends JamElement> T getJamElement(PsiElement psi,
-                                                JamMemberMeta<? extends PsiModifierListOwner, ? extends T>... metas) {
-    for (JamMemberMeta<? extends PsiModifierListOwner, ? extends T> meta : metas) {
-      final JamElement element = mySemService.getSemElement(meta.getJamKey(), psi);
-      if (element != null) return (T)element;
-    }
-    return null;
-  }
-
-  @Nullable
-  public <T extends JamElement> T getJamElement(SemKey<T> key, PsiElement psi) {
-    if (!psi.isValid()) {
-      throw new PsiInvalidElementAccessException(psi);
-    }
-    try {
-      return mySemService.getSemElement(key, psi);
-    }
-    catch (PsiInvalidElementAccessException e) {
-      throw new RuntimeException("Element invalidated: old=" + psi + "; new=" + e.getPsiElement(), e);
-    }
-  }
-
-  public <T extends PsiModifierListOwner> List<JamMemberMeta> getMetas(T psi) {
-    return mySemService.getSemElements(JamService.MEMBER_META_KEY, psi);
-  }
-
-  @Nullable
-  public <T extends PsiModifierListOwner> JamMemberMeta<T, ?> getMeta(T psi, SemKey<? extends JamMemberMeta<T, ?>> key) {
-    return mySemService.getSemElement(key, psi);
-  }
-
-  @Nullable
-  public JamAnnotationMeta getMeta(PsiAnnotation anno) {
-    return mySemService.getSemElement(JamService.ANNO_META_KEY, anno);
-
-  }
-
-  public <T extends JamElement> List<T> getJamClassElements(final JamMemberMeta<? super PsiClass, T> meta,
-                                                            final String anno,
-                                                            final GlobalSearchScope scope) {
-    return getJamClassElements(meta.getJamKey(), anno, scope);
-  }
-
-  public <T extends JamElement> List<T> getJamMethodElements(final JamMemberMeta<? super PsiMethod, T> meta,
-                                                             final String anno,
-                                                             final GlobalSearchScope scope) {
-    return getJamMethodElements(meta.getJamKey(), anno, scope);
-  }
-
-  public <T extends JamElement> List<T> getJamFieldElements(final JamMemberMeta<? super PsiField, T> meta,
-                                                            final String anno,
-                                                            final GlobalSearchScope scope) {
-    return getJamFieldElements(meta.getJamKey(), anno, scope);
-  }
-
-  public <T extends JamElement> List<T> getAnnotatedMembersList(final PsiClass psiClass,
-                                                                final boolean checkClass,
-                                                                final boolean checkMethods,
-                                                                final boolean checkFields,
-                                                                final boolean checkDeep,
-                                                                final JamMemberMeta<? extends PsiMember, ? extends T>... metas) {
-    final List<T> result = new ArrayList<>();
-    processMembers(psiClass, checkClass, checkMethods, checkFields, checkDeep, new Processor<PsiMember>() {
-      public boolean process(PsiMember member) {
-        for (JamMemberMeta<? extends PsiMember, ? extends T> meta : metas) {
-          ContainerUtil.addIfNotNull(result, mySemService.getSemElement(meta.getJamKey(), member));
+        if (checkMethods) {
+            ContainerUtil.process(Arrays.asList(checkDeep ? psiClass.getAllMethods() : psiClass.getMethods()), processor);
         }
-        return true;
-      }
-    });
-    return result;
-  }
+        if (checkFields) {
+            ContainerUtil.process(Arrays.asList(checkDeep ? psiClass.getAllFields() : psiClass.getFields()), processor);
+        }
+    }
 
-  public <T extends JamElement> List<T> getJamClassElements(final SemKey<T> c, final String anno, final GlobalSearchScope scope) {
-    final List<T> result = new ArrayList<>();
-    findAnnotatedElements(PsiClass.class, anno, myPsiManager, scope, new Processor<PsiClass>() {
-      public boolean process(final PsiClass psiMember) {
-        ContainerUtil.addIfNotNull(result, getJamElement(c, psiMember));
-        return true;
-      }
-    });
-    return result;
-  }
+    @Deprecated
+    @SuppressWarnings("unchecked")
+    public <T extends JamElement> @Nullable T getJamElement(Class<T> key, PsiElement psi) {
+        for (JamElement element : mySemService.getSemElements(JAM_ELEMENT_KEY, psi)) {
+            if (key.isInstance(element)) {
+                return (T) element;
+            }
+        }
+        return null;
+    }
 
-  public <T extends JamElement> List<T> getJamMethodElements(final SemKey<T> c, final String anno, final GlobalSearchScope scope) {
-    final List<T> result = new ArrayList<>();
-    findAnnotatedElements(PsiMethod.class, anno, myPsiManager, scope, new Processor<PsiMethod>() {
-      public boolean process(final PsiMethod psiMember) {
-        ContainerUtil.addIfNotNull(result, getJamElement(c, psiMember));
-        return true;
-      }
-    });
-    return result;
-  }
+    @SuppressWarnings("unchecked")
+    public <T extends JamElement> @Nullable T getJamElement(
+        PsiElement psi,
+        JamMemberMeta<? extends PsiModifierListOwner, ? extends T>... metas
+    ) {
+        for (JamMemberMeta<? extends PsiModifierListOwner, ? extends T> meta : metas) {
+            JamElement element = mySemService.getSemElement(meta.getJamKey(), psi);
+            if (element != null) {
+                return (T) element;
+            }
+        }
+        return null;
+    }
 
-  public <T extends JamElement> List<T> getJamFieldElements(final SemKey<T> c, final String anno, final GlobalSearchScope scope) {
-    final List<T> result = new ArrayList<>();
-    findAnnotatedElements(PsiField.class, anno, myPsiManager, scope, new Processor<PsiField>() {
-      public boolean process(final PsiField psiMember) {
-        ContainerUtil.addIfNotNull(result, getJamElement(c, psiMember));
-        return true;
-      }
-    });
-    return result;
-  }
+    @RequiredReadAction
+    public <T extends JamElement> @Nullable T getJamElement(SemKey<T> key, PsiElement psi) {
+        if (!psi.isValid()) {
+            throw new PsiInvalidElementAccessException(psi);
+        }
+        try {
+            return mySemService.getSemElement(key, psi);
+        }
+        catch (PsiInvalidElementAccessException e) {
+            throw new RuntimeException("Element invalidated: old=" + psi + "; new=" + e.getPsiElement(), e);
+        }
+    }
 
-  public <T extends JamElement> List<T> getJamParameterElements(final SemKey<T> c,
-                                                                final String anno,
-                                                                final GlobalSearchScope scope) {
-    final List<T> result = new ArrayList<>();
-    findAnnotatedElements(PsiParameter.class, anno, myPsiManager, scope, new Processor<PsiParameter>() {
-      public boolean process(final PsiParameter psiParameter) {
-        ContainerUtil.addIfNotNull(result, getJamElement(c, psiParameter));
-        return true;
-      }
-    });
-    return result;
-  }
+    public <T extends PsiModifierListOwner> List<JamMemberMeta> getMetas(T psi) {
+        return mySemService.getSemElements(JamService.MEMBER_META_KEY, psi);
+    }
 
-  public <T extends JamElement> List<T> getAnnotatedMembersList(final PsiClass psiClass,
-                                                                final SemKey<T> clazz,
-                                                                final boolean checkClass,
-                                                                final boolean checkMethods,
-                                                                final boolean checkFields,
-                                                                final boolean checkDeep) {
-    final List<T> result = new ArrayList<>();
-    processMembers(psiClass, checkClass, checkMethods, checkFields, checkDeep, new Processor<PsiMember>() {
-      public boolean process(PsiMember member) {
-        ContainerUtil.addIfNotNull(result, getJamElement(clazz, member));
-        return true;
-      }
-    });
-    return result;
-  }
+    public <T extends PsiModifierListOwner> @Nullable JamMemberMeta<T, ?> getMeta(T psi, SemKey<? extends JamMemberMeta<T, ?>> key) {
+        return mySemService.getSemElement(key, psi);
+    }
+
+    public @Nullable JamAnnotationMeta getMeta(PsiAnnotation anno) {
+        return mySemService.getSemElement(JamService.ANNO_META_KEY, anno);
+
+    }
+
+    public <T extends JamElement> List<T> getJamClassElements(
+        JamMemberMeta<? super PsiClass, T> meta,
+        String anno,
+        GlobalSearchScope scope
+    ) {
+        return getJamClassElements(meta.getJamKey(), anno, scope);
+    }
+
+    public <T extends JamElement> List<T> getJamMethodElements(
+        JamMemberMeta<? super PsiMethod, T> meta,
+        String anno,
+        GlobalSearchScope scope
+    ) {
+        return getJamMethodElements(meta.getJamKey(), anno, scope);
+    }
+
+    public <T extends JamElement> List<T> getJamFieldElements(
+        JamMemberMeta<? super PsiField, T> meta,
+        String anno,
+        GlobalSearchScope scope
+    ) {
+        return getJamFieldElements(meta.getJamKey(), anno, scope);
+    }
+
+    public <T extends JamElement> List<T> getAnnotatedMembersList(
+        PsiClass psiClass,
+        boolean checkClass,
+        boolean checkMethods,
+        boolean checkFields,
+        boolean checkDeep,
+        JamMemberMeta<? extends PsiMember, ? extends T>... metas
+    ) {
+        List<T> result = new ArrayList<>();
+        processMembers(psiClass, checkClass, checkMethods, checkFields, checkDeep, member -> {
+            for (JamMemberMeta<? extends PsiMember, ? extends T> meta : metas) {
+                ContainerUtil.addIfNotNull(result, mySemService.getSemElement(meta.getJamKey(), member));
+            }
+            return true;
+        });
+        return result;
+    }
+
+    public <T extends JamElement> List<T> getJamClassElements(SemKey<T> c, String anno, GlobalSearchScope scope) {
+        List<T> result = new ArrayList<>();
+        findAnnotatedElements(PsiClass.class, anno, myPsiManager, scope, psiMember -> {
+            ContainerUtil.addIfNotNull(result, getJamElement(c, psiMember));
+            return true;
+        });
+        return result;
+    }
+
+    public <T extends JamElement> List<T> getJamMethodElements(SemKey<T> c, String anno, GlobalSearchScope scope) {
+        List<T> result = new ArrayList<>();
+        findAnnotatedElements(PsiMethod.class, anno, myPsiManager, scope, psiMember -> {
+            ContainerUtil.addIfNotNull(result, getJamElement(c, psiMember));
+            return true;
+        });
+        return result;
+    }
+
+    public <T extends JamElement> List<T> getJamFieldElements(SemKey<T> c, String anno, GlobalSearchScope scope) {
+        List<T> result = new ArrayList<>();
+        findAnnotatedElements(PsiField.class, anno, myPsiManager, scope, psiMember -> {
+            ContainerUtil.addIfNotNull(result, getJamElement(c, psiMember));
+            return true;
+        });
+        return result;
+    }
+
+    public <T extends JamElement> List<T> getJamParameterElements(SemKey<T> c, String anno, GlobalSearchScope scope) {
+        List<T> result = new ArrayList<>();
+        findAnnotatedElements(PsiParameter.class, anno, myPsiManager, scope, psiParameter -> {
+            ContainerUtil.addIfNotNull(result, getJamElement(c, psiParameter));
+            return true;
+        });
+        return result;
+    }
+
+    public <T extends JamElement> List<T> getAnnotatedMembersList(
+        PsiClass psiClass,
+        SemKey<T> clazz,
+        boolean checkClass,
+        boolean checkMethods,
+        boolean checkFields,
+        boolean checkDeep
+    ) {
+        List<T> result = new ArrayList<>();
+        processMembers(psiClass, checkClass, checkMethods, checkFields, checkDeep, member -> {
+            ContainerUtil.addIfNotNull(result, getJamElement(clazz, member));
+            return true;
+        });
+        return result;
+    }
 
 }

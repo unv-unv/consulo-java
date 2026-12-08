@@ -71,40 +71,30 @@ public class DefaultSymbolNavigationContributor implements GotoSymbolContributor
   }
 
   @Override
-  public void processElementsWithName(String name, final Processor<NavigationItem> processor,
-                                      FindSymbolParameters parameters) {
+  public void processElementsWithName(String name, Processor<NavigationItem> processor, FindSymbolParameters parameters) {
 
     GlobalSearchScope scope = (GlobalSearchScope) parameters.getSearchScope();
     IdFilter filter = parameters.getIdFilter();
     PsiShortNamesCache cache = PsiShortNamesCache.getInstance(scope.getProject());
     //noinspection UnusedDeclaration
-    final Set<PsiMethod> collectedMethods = new HashSet<PsiMethod>();
-    boolean success = cache.processFieldsWithName(name, new Processor<PsiField>() {
-      @Override
-      public boolean process(PsiField field) {
-        if (isOpenable(field)) {
-          return processor.process(field);
-        }
-        return true;
+    Set<PsiMethod> collectedMethods = new HashSet<>();
+    boolean success = cache.processFieldsWithName(name, field -> {
+      if (isOpenable(field)) {
+        return processor.process(field);
       }
+      return true;
     }, scope, filter) &&
-        cache.processClassesWithName(name, new Processor<PsiClass>() {
-          @Override
-          public boolean process(PsiClass aClass) {
-            if (isOpenable(aClass)) {
-              return processor.process(aClass);
-            }
-            return true;
+        cache.processClassesWithName(name, aClass -> {
+          if (isOpenable(aClass)) {
+            return processor.process(aClass);
           }
+          return true;
         }, scope, filter) &&
-        cache.processMethodsWithName(name, new Processor<PsiMethod>() {
-          @Override
-          public boolean process(PsiMethod method) {
-            if (!method.isConstructor() && isOpenable(method)) {
-              collectedMethods.add(method);
-            }
-            return true;
+        cache.processMethodsWithName(name, method -> {
+          if (!method.isConstructor() && isOpenable(method)) {
+            collectedMethods.add(method);
           }
+          return true;
         }, scope, filter);
     if (success) {
       // hashSuperMethod accesses index and can not be invoked without risk of the deadlock in processMethodsWithName
@@ -146,10 +136,9 @@ public class DefaultSymbolNavigationContributor implements GotoSymbolContributor
         return kind1 - kind2;
       }
 
-      if (element1 instanceof PsiMethod) {
-        LOGGER.assertTrue(element2 instanceof PsiMethod);
-        PsiParameter[] parms1 = ((PsiMethod) element1).getParameterList().getParameters();
-        PsiParameter[] parms2 = ((PsiMethod) element2).getParameterList().getParameters();
+      if (element1 instanceof PsiMethod method1 && element2 instanceof PsiMethod method2) {
+        PsiParameter[] parms1 = method1.getParameterList().getParameters();
+        PsiParameter[] parms2 = method2.getParameterList().getParameters();
 
         if (parms1.length != parms2.length) {
           return parms1.length - parms2.length;
@@ -186,5 +175,4 @@ public class DefaultSymbolNavigationContributor implements GotoSymbolContributor
       }
     }
   }
-
 }

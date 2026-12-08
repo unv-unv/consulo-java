@@ -22,8 +22,8 @@ import com.intellij.java.language.psi.impl.source.resolve.ParameterTypeInference
 import com.intellij.java.language.psi.impl.source.resolve.graphInference.PsiPolyExpressionUtil;
 import com.intellij.java.language.psi.infos.MethodCandidateInfo;
 import com.intellij.java.language.psi.util.*;
+import consulo.annotation.access.RequiredReadAction;
 import consulo.application.util.CachedValueProvider;
-import consulo.application.util.function.Processor;
 import consulo.language.psi.PsiElement;
 import consulo.language.psi.PsiManager;
 import consulo.language.psi.PsiModificationTracker;
@@ -35,16 +35,14 @@ import consulo.logging.Logger;
 import consulo.util.collection.ArrayUtil;
 import consulo.util.collection.ContainerUtil;
 import consulo.util.dataholder.Key;
-import consulo.util.lang.Comparing;
-import consulo.util.lang.Pair;
-import consulo.util.lang.StringUtil;
-import consulo.util.lang.SystemProperties;
+import consulo.util.lang.*;
 import consulo.util.lang.ref.Ref;
-import org.jspecify.annotations.Nullable;
 import one.util.streamex.StreamEx;
+import org.jspecify.annotations.Nullable;
 
 import java.util.*;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 /**
@@ -901,7 +899,7 @@ public class InferenceSession {
         return inferenceVariable;
       }
       if (targetType instanceof PsiClassType) {
-        if (hasUncheckedBounds(inferenceVariable, (PsiClassType)targetType) || hasWildcardParameterization(inferenceVariable,
+        if (hasUncheckedBounds(inferenceVariable, (PsiClassType)targetType) || hasWildcardParametrization(inferenceVariable,
                                                                                                            (PsiClassType)targetType)) {
           return inferenceVariable;
         }
@@ -951,16 +949,11 @@ public class InferenceSession {
    * ii) B2 contains two bounds of the forms S1 <: α and S2 <: α,
    * where S1 and S2 have supertypes that are two different parameterizations of the same generic class or interface.
    */
-  private static boolean hasWildcardParameterization(InferenceVariable inferenceVariable, PsiClassType targetType) {
+  private static boolean hasWildcardParametrization(InferenceVariable inferenceVariable, PsiClassType targetType) {
     if (!FunctionalInterfaceParameterizationUtil.isWildcardParameterized(targetType)) {
-      final List<PsiType> bounds = inferenceVariable.getBounds(InferenceBound.LOWER);
-      final Processor<Pair<PsiType, PsiType>> differentParameterizationProcessor = new Processor<Pair<PsiType, PsiType>>() {
-        @Override
-        public boolean process(Pair<PsiType, PsiType> pair) {
-          return pair.first == null || pair.second == null || !TypesDistinctProver.provablyDistinct(pair.first, pair.second);
-        }
-      };
-      if (findParameterizationOfTheSameGenericClass(bounds, differentParameterizationProcessor) != null) {
+      List<PsiType> bounds = inferenceVariable.getBounds(InferenceBound.LOWER);
+      Predicate<Pair<PsiType, PsiType>> differentParametrizationProcessor = pair -> pair.first == null || pair.second == null || !TypesDistinctProver.provablyDistinct(pair.first, pair.second);
+      if (findParameterizationOfTheSameGenericClass(bounds, differentParametrizationProcessor) != null) {
         return true;
       }
       final List<PsiType> eqBounds = inferenceVariable.getBounds(InferenceBound.EQ);
@@ -1098,12 +1091,7 @@ public class InferenceSession {
 
   public boolean collectDependencies(@Nullable PsiType type,
                                      @Nullable final Set<InferenceVariable> dependencies) {
-    return collectDependencies(type, dependencies, new Function<PsiClassType, InferenceVariable>() {
-      @Override
-      public InferenceVariable apply(PsiClassType classType) {
-        return getInferenceVariable(classType);
-      }
-    });
+    return collectDependencies(type, dependencies, this::getInferenceVariable);
   }
 
   public static boolean collectDependencies(@Nullable PsiType type,
@@ -1230,8 +1218,8 @@ public class InferenceSession {
         continue;
       }
       final PsiType type = substitutor.substitute(typeParameter);
-      if (type instanceof PsiClassType) {
-        final PsiClass aClass = ((PsiClassType)type).resolve();
+      if (type instanceof PsiClassType classType) {
+        final PsiClass aClass = classType.resolve();
         if (aClass instanceof PsiTypeParameter && TypeConversionUtil.isFreshVariable((PsiTypeParameter)aClass)) {
           continue;
         }
@@ -1472,12 +1460,9 @@ public class InferenceSession {
                                            final String lowBoundName,
                                            final InferenceBound upperBound,
                                            final String upperBoundName) {
-    final Function<PsiType, String> typePresentation = new Function<PsiType, String>() {
-      @Override
-      public String apply(PsiType type) {
-        final PsiType substituted = substituteNonProperBound(type, substitutor);
-        return getPresentableText(substituted != null ? substituted : type);
-      }
+    final Function<PsiType, String> typePresentation = type -> {
+      final PsiType substituted = substituteNonProperBound(type, substitutor);
+      return getPresentableText(substituted != null ? substituted : type);
     };
     return "inference variable " + var.getParameter().getName() + " has incompatible bounds:\n " +
       lowBoundName + ": " + StringUtil.join(var.getBounds(lowBound), typePresentation, ", ") + "\n" +
@@ -1485,12 +1470,7 @@ public class InferenceSession {
   }
 
   private PsiType getLowerBound(InferenceVariable var, PsiSubstitutor substitutor) {
-    return composeBound(var, InferenceBound.LOWER, new Function<Pair<PsiType, PsiType>, PsiType>() {
-      @Override
-      public PsiType apply(Pair<PsiType, PsiType> pair) {
-        return GenericsUtil.getLeastUpperBound(pair.first, pair.second, myManager);
-      }
-    }, substitutor);
+    return composeBound(var, InferenceBound.LOWER, pair -> GenericsUtil.getLeastUpperBound(pair.first, pair.second, myManager), substitutor);
   }
 
   private PsiType getUpperBound(InferenceVariable var, PsiSubstitutor substitutor) {
@@ -1498,12 +1478,7 @@ public class InferenceSession {
   }
 
   public PsiType getEqualsBound(InferenceVariable var, PsiSubstitutor substitutor) {
-    return composeBound(var, InferenceBound.EQ, new Function<Pair<PsiType, PsiType>, PsiType>() {
-      @Override
-      public PsiType apply(Pair<PsiType, PsiType> pair) {
-        return !Comparing.equal(pair.first, pair.second) ? null : pair.first;
-      }
-    }, substitutor);
+    return composeBound(var, InferenceBound.EQ, pair -> !Comparing.equal(pair.first, pair.second) ? null : pair.first, substitutor);
   }
 
   private PsiType composeBound(InferenceVariable variable,
@@ -1727,6 +1702,7 @@ public class InferenceSession {
     return outputVariables;
   }
 
+  @RequiredReadAction
   public PsiSubstitutor collectApplicabilityConstraints(final PsiMethodReferenceExpression reference,
                                                         final MethodCandidateInfo candidateInfo,
                                                         final PsiType functionalInterfaceType) {
@@ -1839,12 +1815,10 @@ public class InferenceSession {
 
       for (int i = 0; i < signature.getParameterTypes().length - 1; i++) {
         final PsiType interfaceParamType = signature.getParameterTypes()[i + 1];
-        addConstraint(new TypeCompatibilityConstraint(substituteWithInferenceVariables(getParameterType(parameters,
-                                                                                                        i,
-                                                                                                        psiSubstitutor,
-                                                                                                        varargs)),
-                                                      PsiUtil.captureToplevelWildcards
-                                                               (interfaceParamType, reference)));
+        addConstraint(new TypeCompatibilityConstraint(
+          substituteWithInferenceVariables(getParameterType(parameters, i, psiSubstitutor, varargs)),
+          PsiUtil.captureToplevelWildcards(interfaceParamType, reference)
+        ));
       }
     }
 
@@ -1918,10 +1892,8 @@ public class InferenceSession {
         }
       }
       else {
-        if (session.isProperType(tType)) {
-          if (!TypeConversionUtil.isAssignable(tType, sType)) {
-            return false;
-          }
+        if (session.isProperType(tType) && !TypeConversionUtil.isAssignable(tType, sType)) {
+          return false;
         }
         session.addConstraint(new StrictSubtypingConstraint(tType, sType));
       }
@@ -1982,7 +1954,7 @@ public class InferenceSession {
                                           PsiSubstitutor sSubstitutor,
                                           PsiMethod tInterfaceMethod,
                                           PsiSubstitutor tSubstitutor) {
-    if (arg instanceof PsiLambdaExpression && ((PsiLambdaExpression)arg).hasFormalParameterTypes()) {
+    if (arg instanceof PsiLambdaExpression lambda && lambda.hasFormalParameterTypes()) {
       final PsiType sReturnType = sSubstitutor.substitute(sInterfaceMethod.getReturnType());
       final PsiType tReturnType = tSubstitutor.substitute(tInterfaceMethod.getReturnType());
 
@@ -2067,10 +2039,10 @@ public class InferenceSession {
       final boolean tPrimitive = tReturnType instanceof PsiPrimitiveType && !PsiType.VOID.equals(tReturnType);
 
       if (sPrimitive ^ tPrimitive) {
-        final PsiMember member = ((PsiMethodReferenceExpression)arg).getPotentiallyApplicableMember();
+        PsiMember member = ((PsiMethodReferenceExpression)arg).getPotentiallyApplicableMember();
         LOG.assertTrue(member != null, arg);
-        if (member instanceof PsiMethod) {
-          final PsiType methodReturnType = ((PsiMethod)member).getReturnType();
+        if (member instanceof PsiMethod method) {
+          PsiType methodReturnType = ((PsiMethod)method).getReturnType();
           if (sPrimitive && methodReturnType instanceof PsiPrimitiveType && !PsiType.VOID.equals(methodReturnType) || tPrimitive && methodReturnType instanceof PsiClassType) {
             return true;
           }
@@ -2087,8 +2059,9 @@ public class InferenceSession {
       }
     }
 
-    if (arg instanceof PsiParenthesizedExpression) {
-      return argConstraints(((PsiParenthesizedExpression)arg).getExpression(),
+    if (arg instanceof PsiParenthesizedExpression parenthesized) {
+      return argConstraints(
+          parenthesized.getExpression(),
                             session,
                             sInterfaceMethod,
                             sSubstitutor,
@@ -2096,9 +2069,9 @@ public class InferenceSession {
                             tSubstitutor);
     }
 
-    if (arg instanceof PsiConditionalExpression) {
-      final PsiExpression thenExpression = ((PsiConditionalExpression)arg).getThenExpression();
-      final PsiExpression elseExpression = ((PsiConditionalExpression)arg).getElseExpression();
+    if (arg instanceof PsiConditionalExpression conditional) {
+      PsiExpression thenExpression = conditional.getThenExpression();
+      PsiExpression elseExpression = conditional.getElseExpression();
       return argConstraints(thenExpression, session, sInterfaceMethod, sSubstitutor, tInterfaceMethod, tSubstitutor) && argConstraints(
         elseExpression,
         session,
@@ -2113,19 +2086,19 @@ public class InferenceSession {
   /**
    * if Si is a functional interface type and Ti is a parameterization of functional interface, I, and none of the following is true:
    * <p>
-   * Si is a superinterface of I, or a parameterization of a superinterface of I.
-   * Si is subinterface of I, or a parameterization of a subinterface of I.
-   * Si is an intersection type and each element of the intersection is a superinterface of I, or a parameterization of a superinterface of I.
-   * Si is an intersection type and some element of the intersection is a subinterface of I, or a parameterization of a subinterface of I.
+   * Si is a superinterface of I, or a parametrization of a superinterface of I.
+   * Si is subinterface of I, or a parametrization of a subinterface of I.
+   * Si is an intersection type and each element of the intersection is a superinterface of I, or a parametrization of a superinterface of I.
+   * Si is an intersection type and some element of the intersection is a subinterface of I, or a parametrization of a subinterface of I.
    */
   private static boolean relates(PsiType sType, PsiType tType) {
-    final PsiType erasedType = TypeConversionUtil.erasure(tType);
+    PsiType erasedType = TypeConversionUtil.erasure(tType);
     LOG.assertTrue(erasedType != null);
     if (sType instanceof PsiIntersectionType) {
       boolean superRelation = true;
       boolean subRelation = false;
       for (PsiType sConjunct : ((PsiIntersectionType)sType).getConjuncts()) {
-        final PsiType sConjunctErasure = TypeConversionUtil.erasure(sConjunct);
+        PsiType sConjunctErasure = TypeConversionUtil.erasure(sConjunct);
         if (sConjunctErasure != null) {
           superRelation &= TypeConversionUtil.isAssignable(sConjunctErasure, erasedType);
           subRelation |= TypeConversionUtil.isAssignable(erasedType, sConjunctErasure);
@@ -2134,7 +2107,7 @@ public class InferenceSession {
       return superRelation || subRelation;
     }
     if (sType instanceof PsiClassType) {
-      final PsiType sTypeErasure = TypeConversionUtil.erasure(sType);
+      PsiType sTypeErasure = TypeConversionUtil.erasure(sType);
       if (sTypeErasure != null) {
         return TypeConversionUtil.isAssignable(sTypeErasure, erasedType) || TypeConversionUtil.isAssignable(erasedType, sTypeErasure);
       }
@@ -2151,8 +2124,8 @@ public class InferenceSession {
   }
 
   public static boolean wasUncheckedConversionPerformed(PsiElement call) {
-    final Boolean erased = call.getUserData(ERASED);
-    return erased != null && erased.booleanValue();
+    Boolean erased = call.getUserData(ERASED);
+    return erased != null && erased;
   }
 
   public PsiElement getContext() {
@@ -2188,32 +2161,31 @@ public class InferenceSession {
     return s.substitute(type);
   }
 
-  public static PsiClass findParameterizationOfTheSameGenericClass(List<PsiType> upperBounds, Processor<Pair<PsiType, PsiType>> processor) {
+  public static PsiClass findParameterizationOfTheSameGenericClass(List<PsiType> upperBounds, Predicate<Pair<PsiType, PsiType>> processor) {
     for (int i = 0; i < upperBounds.size(); i++) {
-      final PsiType sBound = upperBounds.get(i);
-      final PsiClass sClass = PsiUtil.resolveClassInClassTypeOnly(sBound);
+      PsiType sBound = upperBounds.get(i);
+      PsiClass sClass = PsiUtil.resolveClassInClassTypeOnly(sBound);
       if (sClass == null) {
         continue;
       }
-      final LinkedHashSet<PsiClass> superClasses = InheritanceUtil.getSuperClasses(sClass);
+      LinkedHashSet<PsiClass> superClasses = InheritanceUtil.getSuperClasses(sClass);
       superClasses.add(sClass);
       for (int j = i + 1; j < upperBounds.size(); j++) {
-        final PsiType tBound = upperBounds.get(j);
-        final PsiClass tClass = PsiUtil.resolveClassInClassTypeOnly(tBound);
+        PsiType tBound = upperBounds.get(j);
+        PsiClass tClass = PsiUtil.resolveClassInClassTypeOnly(tBound);
         if (tClass != null) {
-
-          final LinkedHashSet<PsiClass> tSupers = InheritanceUtil.getSuperClasses(tClass);
+          LinkedHashSet<PsiClass> tSupers = InheritanceUtil.getSuperClasses(tClass);
           tSupers.add(tClass);
           tSupers.retainAll(superClasses);
 
           for (PsiClass gClass : tSupers) {
-            final PsiSubstitutor sSubstitutor = TypeConversionUtil.getSuperClassSubstitutor(gClass, (PsiClassType)sBound);
-            final PsiSubstitutor tSubstitutor = TypeConversionUtil.getSuperClassSubstitutor(gClass, (PsiClassType)tBound);
+            PsiSubstitutor sSubstitutor = TypeConversionUtil.getSuperClassSubstitutor(gClass, (PsiClassType)sBound);
+            PsiSubstitutor tSubstitutor = TypeConversionUtil.getSuperClassSubstitutor(gClass, (PsiClassType)tBound);
             for (PsiTypeParameter typeParameter : gClass.getTypeParameters()) {
-              final PsiType sType = sSubstitutor.substitute(typeParameter);
-              final PsiType tType = tSubstitutor.substitute(typeParameter);
-              final Pair<PsiType, PsiType> typePair = Pair.create(sType, tType);
-              if (!processor.process(typePair)) {
+              PsiType sType = sSubstitutor.substitute(typeParameter);
+              PsiType tType = tSubstitutor.substitute(typeParameter);
+              Couple<PsiType> typePair = Couple.of(sType, tType);
+              if (!processor.test(typePair)) {
                 return gClass;
               }
             }

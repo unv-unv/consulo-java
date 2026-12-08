@@ -31,11 +31,13 @@ import com.intellij.java.language.psi.util.*;
 import consulo.annotation.access.RequiredReadAction;
 import consulo.annotation.component.ExtensionImpl;
 import consulo.application.util.CachedValueProvider;
-import consulo.application.util.function.Processor;
 import consulo.content.bundle.Sdk;
 import consulo.content.bundle.SdkModificator;
 import consulo.language.ast.IElementType;
-import consulo.language.editor.inspection.*;
+import consulo.language.editor.inspection.LocalInspectionToolSession;
+import consulo.language.editor.inspection.LocalQuickFix;
+import consulo.language.editor.inspection.ProblemDescriptor;
+import consulo.language.editor.inspection.ProblemsHolder;
 import consulo.language.editor.inspection.localize.InspectionLocalize;
 import consulo.language.editor.scope.AnalysisScope;
 import consulo.language.psi.*;
@@ -60,6 +62,7 @@ import org.intellij.lang.annotations.MagicConstant;
 import org.jspecify.annotations.Nullable;
 
 import java.util.*;
+import java.util.function.Predicate;
 
 @ExtensionImpl
 public class MagicConstantInspection extends BaseJavaLocalInspectionTool {
@@ -485,9 +488,8 @@ public class MagicConstantInspection extends BaseJavaLocalInspectionTool {
 
   private static PsiAnnotation[] getAllAnnotations(final PsiModifierListOwner element) {
     return LanguageCachedValueUtil.getCachedValue(element, new CachedValueProvider<PsiAnnotation[]>() {
-      @Nullable
       @Override
-      public Result<PsiAnnotation[]> compute() {
+      public @Nullable Result<PsiAnnotation[]> compute() {
         return Result.create(
           AnnotationUtil.getAllAnnotations(element, true, null),
           PsiModificationTracker.MODIFICATION_COUNT
@@ -635,23 +637,20 @@ public class MagicConstantInspection extends BaseJavaLocalInspectionTool {
     String values = StringUtil.join(
       allowedValues.values,
       value -> {
-        if (value instanceof PsiReferenceExpression referenceExpression) {
-          PsiElement resolved = referenceExpression.resolve();
-          if (resolved instanceof PsiVariable variable) {
-            return PsiFormatUtil.formatVariable(
-              variable,
-              PsiFormatUtilBase.SHOW_NAME | PsiFormatUtilBase.SHOW_CONTAINING_CLASS,
-              PsiSubstitutor.EMPTY
-            );
-          }
+        if (value instanceof PsiReferenceExpression refExp && refExp.resolve() instanceof PsiVariable variable) {
+          return PsiFormatUtil.formatVariable(
+            variable,
+            PsiFormatUtilBase.SHOW_NAME | PsiFormatUtilBase.SHOW_CONTAINING_CLASS,
+            PsiSubstitutor.EMPTY
+          );
         }
         return value.getText();
       },
       ", "
     );
     holder.newProblem(LocalizeValue.localizeTODO("Must be one of: " + values))
-        .range(argument)
-        .create();
+      .range(argument)
+      .create();
   }
 
   @RequiredReadAction
@@ -796,7 +795,7 @@ public class MagicConstantInspection extends BaseJavaLocalInspectionTool {
     PsiExpression argument,
     PsiElement scope,
     PsiManager manager,
-    Processor<PsiExpression> processor
+    Predicate<PsiExpression> processor
   ) {
     SliceAnalysisParams params = new SliceAnalysisParams();
     params.dataFlowToThis = true;
@@ -808,7 +807,7 @@ public class MagicConstantInspection extends BaseJavaLocalInspectionTool {
     for (AbstractTreeNode child : children) {
       SliceUsage usage = (SliceUsage) child.getValue();
       PsiElement element = usage.getElement();
-      if (element instanceof PsiExpression && !processor.process((PsiExpression) element)) {
+      if (element instanceof PsiExpression && !processor.test((PsiExpression) element)) {
         return false;
       }
     }

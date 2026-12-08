@@ -22,7 +22,6 @@ import com.intellij.java.language.impl.psi.impl.source.resolve.graphInference.co
 import com.intellij.java.language.psi.*;
 import com.intellij.java.language.psi.util.PsiUtil;
 import com.intellij.java.language.psi.util.TypeConversionUtil;
-import consulo.application.util.function.Processor;
 import consulo.logging.Logger;
 import consulo.util.collection.ContainerUtil;
 import consulo.util.lang.Pair;
@@ -31,7 +30,7 @@ import consulo.util.lang.SystemProperties;
 import java.util.*;
 
 /**
- * User: anna
+ * @author anna
  */
 public class InferenceIncorporationPhase
 {
@@ -416,19 +415,14 @@ public class InferenceIncorporationPhase
 	 */
 	private boolean upUp(List<PsiType> upperBounds)
 	{
-		return InferenceSession.findParameterizationOfTheSameGenericClass(upperBounds, new Processor<Pair<PsiType, PsiType>>()
-		{
-			@Override
-			public boolean process(Pair<PsiType, PsiType> pair)
+		return InferenceSession.findParameterizationOfTheSameGenericClass(upperBounds, pair -> {
+			final PsiType sType = pair.first;
+			final PsiType tType = pair.second;
+			if(!(sType instanceof PsiWildcardType) && !(tType instanceof PsiWildcardType) && sType != null && tType != null)
 			{
-				final PsiType sType = pair.first;
-				final PsiType tType = pair.second;
-				if(!(sType instanceof PsiWildcardType) && !(tType instanceof PsiWildcardType) && sType != null && tType != null)
-				{
-					addConstraint(new TypeEqualityConstraint(sType, tType));
-				}
-				return false;
+				addConstraint(new TypeEqualityConstraint(sType, tType));
 			}
+			return false;
 		}) != null;
 	}
 

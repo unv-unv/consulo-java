@@ -15,15 +15,16 @@
  */
 package com.intellij.java.impl.ig.errorhandling;
 
+import com.intellij.java.analysis.codeInspection.ParenthesesUtils;
 import com.intellij.java.impl.ig.psiutils.VariableSearchUtils;
 import com.intellij.java.language.psi.*;
 import com.siyeh.ig.BaseInspection;
 import com.siyeh.ig.BaseInspectionVisitor;
 import com.siyeh.ig.InspectionGadgetsFix;
-import com.intellij.java.analysis.codeInspection.ParenthesesUtils;
 import com.siyeh.localize.InspectionGadgetsLocalize;
+import consulo.annotation.access.RequiredReadAction;
+import consulo.annotation.access.RequiredWriteAction;
 import consulo.annotation.component.ExtensionImpl;
-import consulo.application.util.function.Processor;
 import consulo.application.util.query.Query;
 import consulo.language.editor.inspection.ProblemDescriptor;
 import consulo.language.psi.PsiElement;
@@ -33,11 +34,12 @@ import consulo.language.psi.util.PsiTreeUtil;
 import consulo.language.util.IncorrectOperationException;
 import consulo.localize.LocalizeValue;
 import consulo.project.Project;
-import consulo.util.lang.ref.Ref;
+import consulo.util.lang.ref.SimpleReference;
 import org.jspecify.annotations.Nullable;
 
 import java.util.HashSet;
 import java.util.Set;
+import java.util.function.Predicate;
 
 @ExtensionImpl
 public class CaughtExceptionImmediatelyRethrownInspection extends BaseInspection {
@@ -80,18 +82,14 @@ public class CaughtExceptionImmediatelyRethrownInspection extends BaseInspection
         }
 
         @Override
+        @RequiredWriteAction
         protected void doFix(Project project, ProblemDescriptor descriptor) throws IncorrectOperationException {
-            PsiElement element = descriptor.getPsiElement();
-            PsiElement parent = element.getParent();
-            if (!(parent instanceof PsiParameter)) {
+            if (!(descriptor.getPsiElement().getParent() instanceof PsiParameter parameter)) {
                 return;
             }
-            PsiParameter parameter = (PsiParameter) parent;
-            PsiElement grandParent = parameter.getParent();
-            if (!(grandParent instanceof PsiCatchSection)) {
+            if (!(parameter.getParent() instanceof PsiCatchSection catchSection)) {
                 return;
             }
-            PsiCatchSection catchSection = (PsiCatchSection) grandParent;
             PsiTryStatement tryStatement = catchSection.getTryStatement();
             if (removeTryCatch) {
                 PsiCodeBlock codeBlock = tryStatement.getTryBlock();
@@ -104,18 +102,14 @@ public class CaughtExceptionImmediatelyRethrownInspection extends BaseInspection
                     return;
                 }
                 PsiElement containingElement = tryStatement.getParent();
-                boolean keepBlock;
-                if (containingElement instanceof PsiCodeBlock) {
-                    PsiCodeBlock parentBlock = (PsiCodeBlock) containingElement;
-                    keepBlock = VariableSearchUtils.containsConflictingDeclarations(codeBlock, parentBlock);
-                }
-                else {
-                    keepBlock = true;
-                }
+                boolean keepBlock = !(containingElement instanceof PsiCodeBlock parentBlock)
+                    || VariableSearchUtils.containsConflictingDeclarations(codeBlock, parentBlock);
                 if (keepBlock) {
                     JavaPsiFacade psiFacade = JavaPsiFacade.getInstance(project);
                     PsiElementFactory factory = psiFacade.getElementFactory();
-                    PsiBlockStatement resultStatement = (PsiBlockStatement) factory.createStatementFromText("{}", element);
+                    PsiBlockStatement resultStatement = (PsiBlockStatement) factory.createStatementFromText("{}",
+                        descriptor.getPsiElement()
+                    );
                     PsiCodeBlock resultBlock = resultStatement.getCodeBlock();
                     for (PsiStatement statement : statements) {
                         resultBlock.add(statement);
@@ -143,10 +137,11 @@ public class CaughtExceptionImmediatelyRethrownInspection extends BaseInspection
     private static class CaughtExceptionImmediatelyRethrownVisitor extends BaseInspectionVisitor {
 
         @Override
+        @RequiredReadAction
         public void visitThrowStatement(PsiThrowStatement statement) {
             super.visitThrowStatement(statement);
             PsiExpression expression = ParenthesesUtils.stripParentheses(statement.getException());
-            if (!(expression instanceof PsiReferenceExpression)) {
+            if (!(expression instanceof PsiReferenceExpression referenceExpression)) {
                 return;
             }
             PsiStatement previousStatement = PsiTreeUtil.getPrevSiblingOfType(statement, PsiStatement.class);
@@ -158,17 +153,12 @@ public class CaughtExceptionImmediatelyRethrownInspection extends BaseInspection
                 // e.g. if (notsure) throw e;
                 return;
             }
-            PsiReferenceExpression referenceExpression = (PsiReferenceExpression) expression;
-            PsiElement target = referenceExpression.resolve();
-            if (!(target instanceof PsiParameter)) {
+            if (!(referenceExpression.resolve() instanceof PsiParameter parameter)) {
                 return;
             }
-            PsiParameter parameter = (PsiParameter) target;
-            PsiElement declarationScope = parameter.getDeclarationScope();
-            if (!(declarationScope instanceof PsiCatchSection)) {
+            if (!(parameter.getDeclarationScope() instanceof PsiCatchSection catchSection)) {
                 return;
             }
-            PsiCatchSection catchSection = (PsiCatchSection) declarationScope;
             PsiCodeBlock block = PsiTreeUtil.getParentOfType(statement, PsiCodeBlock.class);
             if (block == null) {
                 return;
@@ -200,7 +190,7 @@ public class CaughtExceptionImmediatelyRethrownInspection extends BaseInspection
                 index++;
             }
             PsiType type = parameter.getType();
-            final Set<PsiClass> parameterClasses = new HashSet();
+            Set<PsiClass> parameterClasses = new HashSet<>();
             processExceptionClasses(type, aClass -> {
                 parameterClasses.add(aClass);
                 return true;
@@ -208,7 +198,7 @@ public class CaughtExceptionImmediatelyRethrownInspection extends BaseInspection
             if (parameterClasses.isEmpty()) {
                 return false;
             }
-            final Ref<Boolean> superClassExceptionType = new Ref(Boolean.FALSE);
+            SimpleReference<Boolean> superClassExceptionType = new SimpleReference<>(Boolean.FALSE);
             for (int i = index; i < catchSections.length; i++) {
                 PsiCatchSection nextCatchSection = catchSections[i];
                 PsiParameter nextParameter = nextCatchSection.getParameter();
@@ -216,43 +206,38 @@ public class CaughtExceptionImmediatelyRethrownInspection extends BaseInspection
                     continue;
                 }
                 PsiType nextType = nextParameter.getType();
-                processExceptionClasses(nextType, new Processor<PsiClass>() {
-                    @Override
-                    public boolean process(PsiClass aClass) {
-                        for (PsiClass parameterClass : parameterClasses) {
-                            if (parameterClass.isInheritor(aClass, true)) {
-                                superClassExceptionType.set(Boolean.TRUE);
-                                return false;
-                            }
+                processExceptionClasses(nextType, aClass -> {
+                    for (PsiClass parameterClass : parameterClasses) {
+                        if (parameterClass.isInheritor(aClass, true)) {
+                            superClassExceptionType.set(Boolean.TRUE);
+                            return false;
                         }
-                        return true;
                     }
+                    return true;
                 });
-                if (superClassExceptionType.get().booleanValue()) {
+                if (superClassExceptionType.get()) {
                     return true;
                 }
             }
             return false;
         }
 
-        private static void processExceptionClasses(PsiType type, Processor<PsiClass> processor) {
+        private static void processExceptionClasses(PsiType type, Predicate<PsiClass> processor) {
             if (type instanceof PsiClassType) {
                 PsiClassType classType = (PsiClassType) type;
                 PsiClass aClass = classType.resolve();
                 if (aClass != null) {
-                    processor.process(aClass);
+                    processor.test(aClass);
                 }
             }
-            else if (type instanceof PsiDisjunctionType) {
-                PsiDisjunctionType disjunctionType = (PsiDisjunctionType) type;
+            else if (type instanceof PsiDisjunctionType disjunctionType) {
                 for (PsiType disjunction : disjunctionType.getDisjunctions()) {
-                    if (!(disjunction instanceof PsiClassType)) {
+                    if (!(disjunction instanceof PsiClassType classType)) {
                         continue;
                     }
-                    PsiClassType classType = (PsiClassType) disjunction;
                     PsiClass aClass = classType.resolve();
                     if (aClass != null) {
-                        processor.process(aClass);
+                        processor.test(aClass);
                     }
                 }
             }
